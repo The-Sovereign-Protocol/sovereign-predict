@@ -4,10 +4,10 @@
   <p><strong>Trade Truth. Monetize Attention. Built at the Speed of Solana.</strong></p>
 
   <p>
-    <a href="https://solana.com"><img src="https://shields.io" alt="Solana" /></a>
-    <a href="./public/docs/Sovereign_Predict_Whitepaper_v2.pdf"><img src="https://shields.io" alt="Whitepaper" /></a>
-    <a href="./public/docs/Sovereign_Predict_Pitch_Deck-v2.pdf"><img src="https://shields.io" alt="Pitch Deck" /></a>
-    <a href="#license"><img src="https://shields.io" alt="License" /></a>
+    <a href="https://solana.com"><img src="https://img.shields.io/badge/Network-Solana-14F195?style=for-the-badge&logo=solana&logoColor=black" alt="Solana" /></a>
+    <a href="./public/docs/Sovereign_Predict_Whitepaper_v2.pdf"><img src="https://img.shields.io/badge/Docs-Whitepaper_v1.0-00F0FF?style=for-the-badge" alt="Whitepaper" /></a>
+    <a href="./public/docs/Sovereign_Predict_Pitch_Deck-v2.pdf"><img src="https://img.shields.io/badge/Deck-Pitch_Deck-B829EA?style=for-the-badge" alt="Pitch Deck" /></a>
+    <a href="#license"><img src="https://img.shields.io/badge/License-MIT-white?style=for-the-badge" alt="License" /></a>
   </p>
 </div>
 
@@ -25,8 +25,8 @@ It transforms real-world event probabilities and viral social momentum into liqu
 
 ### 1. Binary Prediction Markets (`YES / NO` Shares)
 * **Real-World Truth Discovery:** Trade event outcomes across Crypto & DeFi, AI Agents, Tech Launches, Sports, and Macro trends.
-* **Automated Liquidity (LMSR):** Share prices dynamically range between **\$0.01 and \$0.99** based on real-time market demand, reflecting implied probability (`1% – 99%`).
-* **Instant Settlement:** Winning shares redeem for **\$1.00 USDC/SOL** upon decentralized oracle verification.
+* **Automated Liquidity (LMSR):** Share prices dynamically range between **$0.01 and $0.99** based on real-time market demand, reflecting implied probability (`1% – 99%`).
+* **Instant Settlement:** Winning shares redeem for **$1.00 USDC/SOL** upon decentralized oracle verification.
 
 ### 2. Attention Markets (`0–100` Momentum Indices)
 * **Monetize Virality:** Go **Long** or **Short** on the attention velocity and narrative momentum of trending topics, keywords, and emerging ecosystems before they hit mainstream saturation.
@@ -45,7 +45,7 @@ Sovereign Predict is community-funded to remain independent, transparent, and al
   ```text
   FiS6qMJDStCdmYFA1cAJLyJzyktkknDNLx62sAfNgLLT
   ```
-* **Verify On-Chain:** [View Treasury on Solscan](https://solscan.io)
+* **Verify On-Chain:** [View Treasury on Solscan](https://solscan.io/account/FiS6qMJDStCdmYFA1cAJLyJzyktkknDNLx62sAfNgLLT)
 
 ### Tiered Crowdfund Milestones
 
