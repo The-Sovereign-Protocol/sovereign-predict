@@ -1,7 +1,7 @@
 
 ![Sovereign Predict Banner](./public/images/readme-hero-banner.png)
 <div align="center">
-  <img src="./public/images/logo-square.png" alt="Sovereign Predict Logo" width="120" />
+  
   <h1>Sovereign Predict</h1>
   <p><strong>Trade Truth. Monetize Attention. Built at the Speed of Solana.</strong></p>
 
