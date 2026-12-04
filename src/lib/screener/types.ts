@@ -10,56 +10,56 @@ export interface SocialMeta {
   copiedFromOtherToken?: string | null;
 }
 
+/**
+ * Live-only token snapshot. Every numeric field is either returned by
+ * DexScreener or derived from those live fields. No generated/simulated values.
+ */
 export interface PumpToken {
   mint: string;
   symbol: string;
   name: string;
   marketCapUsd: number;
   liquidityUsd: number;
-  bondingCurvePct: number;
+  /** Current token price in USD from the live DexScreener pair. */
+  priceUsd: number;
+  /** Derived from live market cap + live SOL price; null when unavailable. */
+  bondingCurvePct: number | null;
   graduated: boolean;
-  devHoldingPct: number;
-  bundlerPct: number;
-  // Module 5.2: Top-10 EXCLUDES bonding curve account & LP pool
-  top10ExclCurveLpPct: number;
-  uniqueBuyers5m: number;
   buys5m: number;
   sells5m: number;
-  buyVolumeSol5m: number;
-  sellVolumeSol5m: number;
   volume5mUsd: number;
+  priceChange5mPct: number;
+  priceChangeH1Pct: number;
+  priceChangeH24Pct: number;
   ageMinutes: number;
   socials: SocialMeta;
+  /** Accumulated client-side from successive live snapshots only. */
   sparkline: number[];
-  organicCobuyConfirmed?: boolean;
-  cabalScore?: number;
-  source?: 'SIM' | 'LIVE' | 'ENRICHED';
+  pairAddress?: string;
+  dexId?: string;
+  source: 'LIVE';
   updatedAt: number;
 }
 
 export interface ScoreWeights {
   curvePosition: number;
   buyerVelocity: number;
-  decentralization: number;
   volumeHealth: number;
   narrativeSocials: number;
 }
 
 export interface ScreenerSpecs {
   preset: StrategyPresetId;
-  curveSweetSpot: [number, number]; // configurable [min, max]
-  maxDevPct: number; // default 2
-  maxBundlePct: number; // default 10
-  maxTop10Pct: number; // default 22
-  minUniqueBuyers5m: number; // default 24
-  minBuySellRatio: number; // default 1.5
-  minTradesForRatio: number; // default 8 (below -> Insufficient data)
+  curveSweetSpot: [number, number];
+  minLiquidityUsd: number;
+  minTrades5m: number;
+  minBuySellRatio: number;
   hideFailedGates: boolean;
   weights: ScoreWeights;
 }
 
 export interface GateCheck {
-  id: 'dev' | 'bundler' | 'top10' | 'buyers' | 'buy_sell';
+  id: 'liquidity' | 'activity' | 'buy_sell';
   label: string;
   rule: string;
   actual: string;
@@ -67,24 +67,23 @@ export interface GateCheck {
 }
 
 export interface ScoreBreakdown {
-  curvePosition: number;
-  buyerVelocity: number;
-  decentralization: number;
-  volumeHealth: number;
-  narrativeSocials: number;
+  curvePosition: number | null;
+  buyerVelocity: number | null;
+  volumeHealth: number | null;
+  narrativeSocials: number | null;
   narrativeNote: string;
+  derivedFrom: string;
 }
 
 export interface EvaluatedToken {
   token: PumpToken;
-  score: number; // 0 - 100
+  score: number;
   gatesPassed: boolean;
   failedGateCount: number;
   insufficientData: boolean;
   gates: GateCheck[];
   breakdown: ScoreBreakdown;
   buySellCountRatio: number | null;
-  buySellSolRatio: number | null;
   verdict: VerdictTier;
   alphaConfluence: boolean;
   whyFired: string[];

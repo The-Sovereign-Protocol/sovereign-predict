@@ -1,12 +1,11 @@
 import { NextResponse } from 'next/server';
 import { PumpToken } from '@/lib/screener/types';
 
+export const dynamic = 'force-dynamic';
+
 interface DexBoostEntry {
-  url?: string;
   chainId?: string;
   tokenAddress?: string;
-  description?: string;
-  links?: Array<{ type?: string; url?: string }>;
 }
 
 interface DexPairEntry {
@@ -14,10 +13,11 @@ interface DexPairEntry {
   dexId?: string;
   pairAddress?: string;
   baseToken?: { address?: string; name?: string; symbol?: string };
+  quoteToken?: { symbol?: string };
   priceUsd?: string;
-  txns?: { m5?: { buys?: number; sells?: number }; h1?: { buys?: number; sells?: number } };
-  volume?: { m5?: number; h1?: number; h24?: number };
-  priceChange?: { m5?: number; h1?: number };
+  txns?: { m5?: { buys?: number; sells?: number } };
+  volume?: { m5?: number };
+  priceChange?: { m5?: number; h1?: number; h24?: number };
   liquidity?: { usd?: number };
   fdv?: number;
   marketCap?: number;
@@ -25,57 +25,90 @@ interface DexPairEntry {
   info?: { socials?: Array<{ type?: string; url?: string }>; websites?: Array<{ url?: string }> };
 }
 
-export async function GET() {
+let solPriceCache: { price: number; ts: number } | null = null;
+const SOL_MINT = 'So11111111111111111111111111111111111111112';
+
+/** Live SOL/USD from the deepest SOL/USDC pair on DexScreener. */
+async function fetchLiveSolUsd(): Promise<number | null> {
+  if (solPriceCache && Date.now() - solPriceCache.ts < 30_000) return solPriceCache.price;
   try {
-    // 1. Fetch latest Solana boosted / active pairs from DexScreener (avoids Cloudflare blocks on pump.fun REST)
-    const boostRes = await fetch('https://api.dexscreener.com/token-boosts/latest/v1', {
+    const res = await fetch(`https://api.dexscreener.com/latest/dex/tokens/${SOL_MINT}`, {
       headers: { accept: 'application/json' },
       signal: AbortSignal.timeout(3000),
+      cache: 'no-store',
     });
+    if (!res.ok) return null;
+    const json = (await res.json()) as { pairs?: DexPairEntry[] };
+    const stablePairs = (json.pairs ?? []).filter(
+      (p) =>
+        p.chainId === 'solana' &&
+        (p.quoteToken?.symbol === 'USDC' || p.quoteToken?.symbol === 'USDT') &&
+        Number(p.priceUsd) > 0
+    );
+    stablePairs.sort((a, b) => (b.liquidity?.usd ?? 0) - (a.liquidity?.usd ?? 0));
+    const price = Number(stablePairs[0]?.priceUsd);
+    if (!Number.isFinite(price) || price <= 0) return null;
+    solPriceCache = { price, ts: Date.now() };
+    return price;
+  } catch {
+    return null;
+  }
+}
 
-    let solMints: string[] = [];
-    if (boostRes.ok) {
-      const boosts = (await boostRes.json()) as DexBoostEntry[];
-      solMints = Array.from(
-        new Set(
-          boosts
-            .filter((b) => b.chainId === 'solana' && typeof b.tokenAddress === 'string')
-            .map((b) => b.tokenAddress as string)
-        )
-      ).slice(0, 14);
-    }
+async function fetchPairs(): Promise<DexPairEntry[]> {
+  const boostRes = await fetch('https://api.dexscreener.com/token-boosts/latest/v1', {
+    headers: { accept: 'application/json' },
+    signal: AbortSignal.timeout(3000),
+    cache: 'no-store',
+  });
 
-    let pairs: DexPairEntry[] = [];
-    if (solMints.length > 0) {
-      const pairRes = await fetch(
-        `https://api.dexscreener.com/latest/dex/tokens/${solMints.join(',')}`,
-        {
-          headers: { accept: 'application/json' },
-          signal: AbortSignal.timeout(3000),
-        }
-      );
-      if (pairRes.ok) {
-        const pairJson = (await pairRes.json()) as { pairs?: DexPairEntry[] };
-        pairs = (pairJson.pairs ?? []).filter((p) => p.chainId === 'solana');
+  let solMints: string[] = [];
+  if (boostRes.ok) {
+    const boosts = (await boostRes.json()) as DexBoostEntry[];
+    solMints = Array.from(
+      new Set(
+        boosts
+          .filter((b) => b.chainId === 'solana' && typeof b.tokenAddress === 'string')
+          .map((b) => b.tokenAddress as string)
+      )
+    ).slice(0, 14);
+  }
+
+  if (solMints.length > 0) {
+    const pairRes = await fetch(
+      `https://api.dexscreener.com/latest/dex/tokens/${solMints.join(',')}`,
+      {
+        headers: { accept: 'application/json' },
+        signal: AbortSignal.timeout(3000),
+        cache: 'no-store',
       }
+    );
+    if (pairRes.ok) {
+      const pairJson = (await pairRes.json()) as { pairs?: DexPairEntry[] };
+      return (pairJson.pairs ?? []).filter((p) => p.chainId === 'solana');
     }
+  }
 
-    if (pairs.length === 0) {
-      // Secondary query for Pump.fun / Solana pairs
-      const searchRes = await fetch(
-        'https://api.dexscreener.com/latest/dex/search?q=pumpfun%20solana',
-        {
-          headers: { accept: 'application/json' },
-          signal: AbortSignal.timeout(3000),
-        }
-      );
-      if (searchRes.ok) {
-        const searchJson = (await searchRes.json()) as { pairs?: DexPairEntry[] };
-        pairs = (searchJson.pairs ?? []).filter((p) => p.chainId === 'solana');
-      }
+  // Live secondary query; still DexScreener data, never a fabricated fallback.
+  const searchRes = await fetch(
+    'https://api.dexscreener.com/latest/dex/search?q=pumpfun%20solana',
+    {
+      headers: { accept: 'application/json' },
+      signal: AbortSignal.timeout(3000),
+      cache: 'no-store',
     }
+  );
+  if (!searchRes.ok) throw new Error(`DexScreener HTTP ${searchRes.status}`);
+  const searchJson = (await searchRes.json()) as { pairs?: DexPairEntry[] };
+  return (searchJson.pairs ?? []).filter((p) => p.chainId === 'solana');
+}
 
-    // Deduplicate by baseToken.address and keep best liquidity pair
+export async function GET() {
+  const started = Date.now();
+  try {
+    const [pairs, solUsd] = await Promise.all([fetchPairs(), fetchLiveSolUsd()]);
+
+    // Deduplicate by base mint, keeping the deepest live pair.
     const byMint = new Map<string, DexPairEntry>();
     for (const p of pairs) {
       const mint = p.baseToken?.address;
@@ -87,86 +120,84 @@ export async function GET() {
     }
 
     const now = Date.now();
-    const tokens: PumpToken[] = Array.from(byMint.values())
-      .slice(0, 12)
-      .map((p) => {
-        const mint = p.baseToken?.address ?? '';
-        const mcUsd = Math.max(4500, Math.round(p.marketCap ?? p.fdv ?? 25000));
-        const liqUsd = Math.max(1200, Math.round(p.liquidity?.usd ?? mcUsd * 0.25));
-        const buys5m = p.txns?.m5?.buys ?? 12;
-        const sells5m = p.txns?.m5?.sells ?? 6;
-        const vol5m = Math.round(p.volume?.m5 ?? 1800);
-        const solPrice = 195;
-        const totalSol5m = Math.max(0.2, vol5m / solPrice);
-        const buyRatio = (buys5m + 1) / Math.max(2, buys5m + sells5m + 2);
-        const isGraduated = p.dexId === 'raydium' || p.dexId === 'pumpswap' || mcUsd >= 69000;
-        const curvePct = isGraduated
+    const tokens: PumpToken[] = [];
+    for (const p of Array.from(byMint.values()).slice(0, 16)) {
+      const mint = p.baseToken?.address;
+      const mcUsd = p.marketCap ?? p.fdv;
+      if (!mint || !Number.isFinite(mcUsd) || (mcUsd as number) <= 0) continue;
+
+      const socialsList = p.info?.socials ?? [];
+      const websites = p.info?.websites ?? [];
+      const xUrl = socialsList.find((s) => s.type === 'twitter')?.url;
+      const tgUrl = socialsList.find((s) => s.type === 'telegram')?.url;
+      const webUrl = websites[0]?.url;
+
+      const isGraduated = p.dexId === 'raydium' || p.dexId === 'pumpswap';
+      // Pump.fun graduation is ~85 SOL of curve liquidity. Derived from live
+      // market cap and live SOL/USD; null when SOL price is unavailable.
+      const graduationUsd = solUsd ? solUsd * 85 : null;
+      const curvePct =
+        isGraduated
           ? 100
-          : Math.max(8, Math.min(98, Math.round((mcUsd / 69000) * 100)));
-        const chg5m = p.priceChange?.m5 ?? 0;
-        const baseSpark = Math.max(20, Math.min(90, 50 + chg5m * 0.8));
+          : graduationUsd
+            ? Math.max(0, Math.min(99, Number((((mcUsd as number) / graduationUsd) * 100).toFixed(1))))
+            : null;
 
-        const socialsList = p.info?.socials ?? [];
-        const websites = p.info?.websites ?? [];
-        const xUrl = socialsList.find((s) => s.type === 'twitter')?.url;
-        const tgUrl = socialsList.find((s) => s.type === 'telegram')?.url;
-        const webUrl = websites[0]?.url;
-
-        return {
-          mint,
-          symbol: (p.baseToken?.symbol || mint.slice(0, 5)).toUpperCase(),
-          name: p.baseToken?.name || 'Solana Token',
-          marketCapUsd: mcUsd,
-          liquidityUsd: liqUsd,
-          bondingCurvePct: curvePct,
-          graduated: isGraduated,
-          devHoldingPct: 1.4,
-          bundlerPct: 5.5,
-          top10ExclCurveLpPct: 16.5,
-          uniqueBuyers5m: Math.max(6, Math.round(buys5m * 0.85)),
-          buys5m,
-          sells5m,
-          buyVolumeSol5m: Number((totalSol5m * buyRatio).toFixed(2)),
-          sellVolumeSol5m: Number((totalSol5m * (1 - buyRatio)).toFixed(2)),
-          volume5mUsd: vol5m,
-          ageMinutes: p.pairCreatedAt
-            ? Math.max(1, Math.round((now - p.pairCreatedAt) / 60000))
-            : 18,
-          socials: {
-            x: xUrl,
-            tg: tgUrl,
-            web: webUrl,
-            linksLive: Boolean(xUrl || tgUrl || webUrl),
-            copiedFromOtherToken: null,
-          },
-          sparkline: [
-            Math.round(baseSpark * 0.82),
-            Math.round(baseSpark * 0.88),
-            Math.round(baseSpark * 0.91),
-            Math.round(baseSpark * 0.95),
-            Math.round(baseSpark * 0.98),
-            Math.round(baseSpark),
-            Math.round(Math.min(99, baseSpark + (chg5m >= 0 ? 4 : -4))),
-          ],
-          organicCobuyConfirmed: buys5m >= sells5m * 1.4 && vol5m >= 2500,
-          cabalScore: buys5m < sells5m ? 58 : 22,
-          source: 'LIVE',
-          updatedAt: now,
-        };
+      const priceUsd = Number(p.priceUsd);
+      tokens.push({
+        mint,
+        symbol: (p.baseToken?.symbol || mint.slice(0, 5)).toUpperCase(),
+        name: p.baseToken?.name || 'Solana Token',
+        marketCapUsd: Math.round(mcUsd as number),
+        liquidityUsd: Math.round(p.liquidity?.usd ?? 0),
+        priceUsd: Number.isFinite(priceUsd) && priceUsd > 0 ? priceUsd : 0,
+        bondingCurvePct: curvePct,
+        graduated: isGraduated || curvePct === 100,
+        buys5m: p.txns?.m5?.buys ?? 0,
+        sells5m: p.txns?.m5?.sells ?? 0,
+        volume5mUsd: Math.round(p.volume?.m5 ?? 0),
+        priceChange5mPct: Number(p.priceChange?.m5 ?? 0),
+        priceChangeH1Pct: Number(p.priceChange?.h1 ?? 0),
+        priceChangeH24Pct: Number(p.priceChange?.h24 ?? 0),
+        ageMinutes: p.pairCreatedAt
+          ? Math.max(0, Math.round((now - p.pairCreatedAt) / 60000))
+          : 0,
+        socials: {
+          twitter: xUrl,
+          telegram: tgUrl,
+          website: webUrl,
+          linksLive: Boolean(xUrl || tgUrl || webUrl),
+          copiedFromOtherToken: null,
+        },
+        sparkline: Number.isFinite(priceUsd) && priceUsd > 0 ? [priceUsd] : [],
+        pairAddress: p.pairAddress,
+        dexId: p.dexId,
+        source: 'LIVE',
+        updatedAt: now,
       });
+    }
 
     return NextResponse.json({
       ok: tokens.length > 0,
-      source: tokens.length > 0 ? 'DEXSCREENER_LIVE' : 'FALLBACK',
+      source: 'DEXSCREENER_LIVE',
       tokens,
+      solUsd,
       fetchedAt: now,
+      latencyMs: Date.now() - started,
+      error: tokens.length > 0 ? null : 'DexScreener returned no usable Solana pairs',
     });
   } catch (err) {
-    return NextResponse.json({
-      ok: false,
-      source: 'FALLBACK',
-      tokens: [],
-      error: err instanceof Error ? err.message : 'DexScreener unreachable',
-    });
+    return NextResponse.json(
+      {
+        ok: false,
+        source: 'DEXSCREENER_LIVE',
+        tokens: [],
+        solUsd: null,
+        fetchedAt: null,
+        latencyMs: Date.now() - started,
+        error: err instanceof Error ? err.message : 'DexScreener unreachable',
+      },
+      { status: 502 }
+    );
   }
 }

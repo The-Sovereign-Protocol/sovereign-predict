@@ -1,8 +1,7 @@
-import {
+import type {
   EvaluatedToken,
   GateCheck,
   PumpToken,
-  ScoreBreakdown,
   ScoreWeights,
   ScreenerSpecs,
   StrategyPresetId,
@@ -17,74 +16,47 @@ export interface StrategyPreset {
   weights: ScoreWeights;
 }
 
-export const DEFAULT_GATES = {
-  maxDevPct: 2.0,
-  maxBundlePct: 10.0,
-  maxTop10Pct: 22.0,
-  minUniqueBuyers5m: 24,
-  minBuySellRatio: 1.5,
-  minTradesForRatio: 8,
-};
-
+/**
+ * Presets only change how LIVE DexScreener fields are weighted.
+ * No holder/dev/bundler claims are made because no live source is wired.
+ */
 export const STRATEGY_PRESETS: Record<Exclude<StrategyPresetId, 'custom'>, StrategyPreset> = {
   'anti-rug': {
     id: 'anti-rug',
-    name: 'Anti-Rug Strict',
-    tagline: 'Dev <= 2%, Bundlers <= 10%, Top-10 <= 22% (excl. curve/LP), Buyers >= 24, B/S >= 1.5x',
+    name: 'Liquidity Guard',
+    tagline: 'Live liquidity floor · live trade activity · live buy/sell imbalance',
     curveSweetSpot: [40, 88],
-    weights: {
-      curvePosition: 22,
-      buyerVelocity: 26,
-      decentralization: 24,
-      volumeHealth: 16,
-      narrativeSocials: 12,
-    },
+    weights: { curvePosition: 22, buyerVelocity: 30, volumeHealth: 28, narrativeSocials: 20 },
   },
   'sweet-spot': {
     id: 'sweet-spot',
-    name: 'Pre-Grad Sweet Spot',
-    tagline: '45%–85% bonding curve · survived first dip, targeting KOTH acceleration',
+    name: 'Pre-Grad Momentum',
+    tagline: 'Derived curve position from live market cap · live flow confirmation',
     curveSweetSpot: [45, 85],
-    weights: {
-      curvePosition: 28,
-      buyerVelocity: 26,
-      decentralization: 20,
-      volumeHealth: 15,
-      narrativeSocials: 11,
-    },
+    weights: { curvePosition: 30, buyerVelocity: 28, volumeHealth: 24, narrativeSocials: 18 },
   },
   'early-sniper': {
     id: 'early-sniper',
-    name: 'Early Curve Velocity',
-    tagline: '15%–45% curve · prioritizes unique buyer speed right after launch',
+    name: 'Early Velocity',
+    tagline: 'Weights live 5m buy velocity and volume/liquidity expansion',
     curveSweetSpot: [15, 45],
-    weights: {
-      curvePosition: 18,
-      buyerVelocity: 36,
-      decentralization: 18,
-      volumeHealth: 17,
-      narrativeSocials: 11,
-    },
+    weights: { curvePosition: 18, buyerVelocity: 38, volumeHealth: 26, narrativeSocials: 18 },
   },
   graduated: {
     id: 'graduated',
-    name: 'Graduated Runners',
-    tagline: '88%–100% / PumpSwap migrated · established LP & decentralized holders',
+    name: 'Migrated Pairs',
+    tagline: 'Live Raydium/PumpSwap pairs with established liquidity',
     curveSweetSpot: [88, 100],
-    weights: {
-      curvePosition: 14,
-      buyerVelocity: 24,
-      decentralization: 30,
-      volumeHealth: 20,
-      narrativeSocials: 12,
-    },
+    weights: { curvePosition: 14, buyerVelocity: 28, volumeHealth: 34, narrativeSocials: 24 },
   },
 };
 
 export const DEFAULT_SCREENER_SPECS: ScreenerSpecs = {
   preset: 'anti-rug',
   curveSweetSpot: STRATEGY_PRESETS['anti-rug'].curveSweetSpot,
-  ...DEFAULT_GATES,
+  minLiquidityUsd: 1200,
+  minTrades5m: 8,
+  minBuySellRatio: 1.2,
   hideFailedGates: false,
   weights: STRATEGY_PRESETS['anti-rug'].weights,
 };
@@ -95,57 +67,38 @@ function clamp(v: number, lo: number, hi: number): number {
 
 export function evaluateToken(token: PumpToken, specs: ScreenerSpecs): EvaluatedToken {
   const totalTrades = token.buys5m + token.sells5m;
-  const hasEnoughTrades = totalTrades >= specs.minTradesForRatio && token.sellVolumeSol5m > 0;
-
+  const hasEnoughTrades = totalTrades >= specs.minTrades5m;
   const buySellCountRatio = hasEnoughTrades
     ? Number((token.buys5m / Math.max(1, token.sells5m)).toFixed(2))
     : null;
-  const buySellSolRatio = hasEnoughTrades
-    ? Number((token.buyVolumeSol5m / Math.max(0.05, token.sellVolumeSol5m)).toFixed(2))
-    : null;
 
-  // Module 5.1–5.3: Hard Gates (separate from score)
   const gates: GateCheck[] = [
     {
-      id: 'dev',
-      label: 'Dev Holding',
-      rule: `<= ${specs.maxDevPct}%`,
-      actual: `${token.devHoldingPct.toFixed(1)}%`,
-      status: token.devHoldingPct <= specs.maxDevPct ? 'PASS' : 'FAIL',
+      id: 'liquidity',
+      label: 'Live Liquidity',
+      rule: `>= $${specs.minLiquidityUsd.toLocaleString()}`,
+      actual: `$${Math.round(token.liquidityUsd).toLocaleString()}`,
+      status: token.liquidityUsd >= specs.minLiquidityUsd ? 'PASS' : 'FAIL',
     },
     {
-      id: 'bundler',
-      label: 'Bundlers',
-      rule: `<= ${specs.maxBundlePct}%`,
-      actual: `${token.bundlerPct.toFixed(1)}%`,
-      status: token.bundlerPct <= specs.maxBundlePct ? 'PASS' : 'FAIL',
-    },
-    {
-      id: 'top10',
-      label: 'Top-10 (Excl. Curve/LP)',
-      rule: `<= ${specs.maxTop10Pct}%`,
-      actual: `${token.top10ExclCurveLpPct.toFixed(1)}%`,
-      status: token.top10ExclCurveLpPct <= specs.maxTop10Pct ? 'PASS' : 'FAIL',
-    },
-    {
-      id: 'buyers',
-      label: 'Unique Buyers (5m)',
-      rule: `>= ${specs.minUniqueBuyers5m}`,
-      actual: `${token.uniqueBuyers5m}`,
-      status: token.uniqueBuyers5m >= specs.minUniqueBuyers5m ? 'PASS' : 'FAIL',
+      id: 'activity',
+      label: 'Live 5m Trades',
+      rule: `>= ${specs.minTrades5m}`,
+      actual: `${totalTrades}`,
+      status: hasEnoughTrades ? 'PASS' : 'INSUFFICIENT_DATA',
     },
     {
       id: 'buy_sell',
-      label: 'Buy/Sell (SOL Vol)',
-      rule: `>= ${specs.minBuySellRatio}x (min ${specs.minTradesForRatio} txs)`,
+      label: 'Buy/Sell Tx Ratio',
+      rule: `>= ${specs.minBuySellRatio}x`,
       actual:
-        buySellSolRatio !== null
-          ? `${buySellSolRatio.toFixed(2)}x (${buySellCountRatio?.toFixed(2)}x tx)`
-          : `Insufficient data (${totalTrades}/${specs.minTradesForRatio} txs)`,
+        buySellCountRatio !== null
+          ? `${buySellCountRatio.toFixed(2)}x (${token.buys5m}B/${token.sells5m}S)`
+          : `Insufficient live trades (${totalTrades}/${specs.minTrades5m})`,
       status:
-        buySellSolRatio === null
+        buySellCountRatio === null
           ? 'INSUFFICIENT_DATA'
-          : buySellSolRatio >= specs.minBuySellRatio
+          : buySellCountRatio >= specs.minBuySellRatio
             ? 'PASS'
             : 'FAIL',
     },
@@ -155,75 +108,64 @@ export function evaluateToken(token: PumpToken, specs: ScreenerSpecs): Evaluated
   const insufficientData = gates.some((g) => g.status === 'INSUFFICIENT_DATA');
   const gatesPassed = failedGateCount === 0 && !insufficientData;
 
-  // Module 5.4: Five Pillars (0–100 each)
-  const [sweetMin, sweetMax] = specs.curveSweetSpot;
-  const sweetMid = (sweetMin + sweetMax) / 2;
-  const halfSpan = Math.max(8, (sweetMax - sweetMin) / 2);
-  let curvePosition = 0;
-  if (token.bondingCurvePct >= sweetMin && token.bondingCurvePct <= sweetMax) {
-    const dist = Math.abs(token.bondingCurvePct - sweetMid) / halfSpan;
-    curvePosition = clamp(Math.round(100 - dist * 18), 75, 100);
-  } else {
-    const outside =
-      token.bondingCurvePct < sweetMin
-        ? sweetMin - token.bondingCurvePct
-        : token.bondingCurvePct - sweetMax;
-    curvePosition = clamp(Math.round(74 - outside * 2.1), 8, 74);
+  // Pillar 1: derived curve position (only when live SOL price made it available)
+  let curvePosition: number | null = null;
+  if (token.bondingCurvePct !== null) {
+    const [sweetMin, sweetMax] = specs.curveSweetSpot;
+    const sweetMid = (sweetMin + sweetMax) / 2;
+    const halfSpan = Math.max(8, (sweetMax - sweetMin) / 2);
+    if (token.bondingCurvePct >= sweetMin && token.bondingCurvePct <= sweetMax) {
+      const dist = Math.abs(token.bondingCurvePct - sweetMid) / halfSpan;
+      curvePosition = clamp(Math.round(100 - dist * 18), 75, 100);
+    } else {
+      const outside =
+        token.bondingCurvePct < sweetMin
+          ? sweetMin - token.bondingCurvePct
+          : token.bondingCurvePct - sweetMax;
+      curvePosition = clamp(Math.round(74 - outside * 2.1), 8, 74);
+    }
   }
 
-  // Unique buyer velocity (per 5m)
-  const buyerVelocity = clamp(Math.round((token.uniqueBuyers5m / 65) * 100), 5, 100);
+  // Pillar 2: live buy transaction velocity
+  const buyerVelocity = clamp(Math.round((token.buys5m / 80) * 100), 0, 100);
 
-  // Holder decentralization (penalize dev, bundler, top10 excl curve/LP)
-  const penalty =
-    token.devHoldingPct * 4.5 +
-    token.bundlerPct * 2.4 +
-    Math.max(0, token.top10ExclCurveLpPct - 12) * 2.2;
-  const decentralization = clamp(Math.round(100 - penalty), 5, 100);
+  // Pillar 3: live volume / liquidity health
+  const liqRatio = token.volume5mUsd / Math.max(1, token.liquidityUsd);
+  const ratioBoost =
+    buySellCountRatio !== null ? clamp((buySellCountRatio - 1) * 18, -20, 25) : 0;
+  const volumeHealth = clamp(Math.round(Math.min(75, liqRatio * 45) + ratioBoost), 0, 100);
 
-  // Volume / liquidity health
-  const liqRatio = token.volume5mUsd / Math.max(1000, token.liquidityUsd);
-  const ratioBoost = buySellSolRatio !== null ? Math.min(25, buySellSolRatio * 10) : 0;
-  const volumeHealth = clamp(Math.round(Math.min(75, liqRatio * 34) + ratioBoost), 8, 100);
-
-  // Module 5.5: Missing socials = narrative penalty (not a gate); duplicate/dead links penalized harder
+  // Pillar 4: live social links returned by DexScreener
   const socialCount = [token.socials.twitter, token.socials.telegram, token.socials.website].filter(
     Boolean
   ).length;
-  let narrativeSocials = 28 + socialCount * 22;
-  let narrativeNote = 'Live unique socials verified';
-  if (socialCount === 0) {
-    narrativeSocials = 22;
-    narrativeNote = 'No socials yet (narrative penalty applied, not a hard gate)';
-  } else if (token.socials.copiedFromOtherToken) {
-    narrativeSocials = 8;
-    narrativeNote = `Copied social link detected (matches ${token.socials.copiedFromOtherToken})`;
-  } else if (!token.socials.linksLive) {
-    narrativeSocials = 18;
-    narrativeNote = 'Social link failed liveness check';
-  }
-  narrativeSocials = clamp(narrativeSocials, 0, 100);
+  let narrativeSocials = clamp(socialCount * 30, 0, 90);
+  let narrativeNote = `${socialCount} live social link(s) returned by DexScreener`;
+  if (socialCount === 0) narrativeNote = 'No social links returned by DexScreener';
+  if (!token.socials.linksLive) narrativeNote = 'No live social links returned by DexScreener';
 
   const w = specs.weights;
-  const weightSum = Math.max(
-    1,
-    w.curvePosition + w.buyerVelocity + w.decentralization + w.volumeHealth + w.narrativeSocials
-  );
+  const parts: Array<{ value: number | null; weight: number }> = [
+    { value: curvePosition, weight: w.curvePosition },
+    { value: buyerVelocity, weight: w.buyerVelocity },
+    { value: volumeHealth, weight: w.volumeHealth },
+    { value: narrativeSocials, weight: w.narrativeSocials },
+  ];
+  const available = parts.filter((p) => p.value !== null && p.weight > 0) as Array<{
+    value: number;
+    weight: number;
+  }>;
+  const weightSum = available.reduce((s, p) => s + p.weight, 0);
+  const score =
+    weightSum > 0
+      ? clamp(
+          Math.round(available.reduce((s, p) => s + p.value * p.weight, 0) / weightSum),
+          0,
+          100
+        )
+      : 0;
 
-  const weightedScore = Math.round(
-    (curvePosition * w.curvePosition +
-      buyerVelocity * w.buyerVelocity +
-      decentralization * w.decentralization +
-      volumeHealth * w.volumeHealth +
-      narrativeSocials * w.narrativeSocials) /
-      weightSum
-  );
-
-  const score = clamp(weightedScore, 0, 100);
-
-  // Module 5.6: Alpha Confluence = passes all gates + high pillar score (>= 72) + Organic Co-Buy
-  const alphaConfluence =
-    gatesPassed && score >= 72 && Boolean(token.organicCobuyConfirmed) && (token.cabalScore ?? 0) < 45;
+  const alphaConfluence = gatesPassed && score >= 72 && socialCount > 0;
 
   let verdict: VerdictTier = 'CAUTION';
   if (failedGateCount > 0) verdict = 'GATE_FAIL';
@@ -234,17 +176,20 @@ export function evaluateToken(token: PumpToken, specs: ScreenerSpecs): Evaluated
   const whyFired: string[] = [];
   if (alphaConfluence) {
     whyFired.push(
-      `All 5 safety Gates passed`,
-      `5-Pillar Score ${score}/100 (>= 72)`,
-      `Organic Co-Buy confirmed`
+      'All live gates passed',
+      `Derived score ${score}/100 from DexScreener inputs`,
+      `${socialCount} live social link(s)`
     );
   } else if (failedGateCount > 0) {
     const failed = gates.filter((g) => g.status === 'FAIL').map((g) => `${g.label}: ${g.actual}`);
-    whyFired.push(`Failed ${failedGateCount} Gate(s): ${failed.join(' · ')}`);
+    whyFired.push(`Failed ${failedGateCount} live gate(s): ${failed.join(' · ')}`);
   } else if (insufficientData) {
-    whyFired.push(`Waiting for minimum ${specs.minTradesForRatio} trades to validate Buy/Sell SOL ratio`);
+    whyFired.push(`Waiting for ${specs.minTrades5m} live 5m trades to validate flow`);
   } else {
-    whyFired.push(`5/5 Gates passed · Curve ${token.bondingCurvePct.toFixed(0)}% · ${token.uniqueBuyers5m} unique buyers/5m`);
+    whyFired.push(
+      `Live gates passed · ${token.buys5m} buys / ${token.sells5m} sells in 5m`,
+      `Derived score ${score}/100`
+    );
   }
 
   return {
@@ -257,21 +202,21 @@ export function evaluateToken(token: PumpToken, specs: ScreenerSpecs): Evaluated
     breakdown: {
       curvePosition,
       buyerVelocity,
-      decentralization,
       volumeHealth,
       narrativeSocials,
       narrativeNote,
+      derivedFrom: 'DexScreener live pair fields (market cap, liquidity, 5m txns, volume, socials)',
     },
     buySellCountRatio,
-    buySellSolRatio,
     verdict,
     alphaConfluence,
     whyFired,
   };
 }
-
-export function formatCompactUsd(val: number): string {
-  if (val >= 1_000_000) return `$${(val / 1_000_000).toFixed(2)}M`;
-  if (val >= 1_000) return `$${(val / 1_000).toFixed(1)}K`;
-  return `$${val.toFixed(0)}`;
+export function formatCompactUsd(value: number): string {
+  if (!Number.isFinite(value)) return '—';
+  if (value >= 1_000_000_000) return `$${(value / 1_000_000_000).toFixed(2)}B`;
+  if (value >= 1_000_000) return `$${(value / 1_000_000).toFixed(2)}M`;
+  if (value >= 1_000) return `$${(value / 1_000).toFixed(1)}K`;
+  return `$${value.toFixed(0)}`;
 }

@@ -12,14 +12,14 @@ export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   title: 'Sovereign Protocol — Discovery-to-Execution Prediction & Mindshare Terminal',
   description:
-    'Institutional-grade Solana trading terminal unifying Pump.fun signal screening, Smart-Money Co-Buy/Cabal detection, $PREDICT pm-AMM binary markets, and 0–100 Mindshare Perpetuals with Shielded execution.',
+    'Live-data Solana terminal: DexScreener Pump.fun screening, Polymarket Gamma quotes, and on-chain Devnet $PREDICT pm-AMM markets with optional isolated paper trading.',
   icons: {
     icon: '/favicon.png',
   },
   openGraph: {
     title: 'Sovereign Protocol — Prediction & Mindshare Trading Terminal',
     description:
-      'Screener → Exit Plan → Shock Test → On-Chain $PREDICT pm-AMM & Shielded Mindshare Perps on Solana.',
+      'Live DexScreener + Polymarket data → on-chain Devnet pm-AMM. No fallback prices.',
     url: SITE_URL,
     siteName: 'Sovereign Protocol',
     images: [
@@ -36,7 +36,7 @@ export const metadata: Metadata = {
     card: 'summary_large_image',
     title: 'Sovereign Protocol — Solana Prediction & Mindshare Terminal',
     description:
-      'Live Screener, Co-Buy/Cabal Detector, Exit Plan + Shock Test, and $PREDICT pm-AMM on Solana.',
+      'Live-data Solana screener and on-chain Devnet prediction markets.',
     images: ['/api/og'],
   },
 };

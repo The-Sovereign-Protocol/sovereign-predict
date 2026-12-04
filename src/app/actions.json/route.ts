@@ -17,16 +17,8 @@ const ACTIONS_PAYLOAD = {
       apiPath: '/api/actions/pm-amm',
     },
     {
-      pathPattern: '/',
-      apiPath: '/api/actions/crowdfund',
-    },
-    {
-      pathPattern: '/crowdfund',
-      apiPath: '/api/actions/crowdfund',
-    },
-    {
-      pathPattern: '/**',
-      apiPath: '/api/actions/crowdfund',
+      pathPattern: '/bet-vault',
+      apiPath: '/api/actions/bet-vault',
     },
   ],
 };

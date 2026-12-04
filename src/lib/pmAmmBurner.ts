@@ -8,8 +8,8 @@ import { PM_AMM_DEVNET_MUSDC_MINT, PM_AMM_PROGRAM_ID } from './pmAmmHelpers';
 const BURNER_STORAGE_KEY = 'tsp-pmamm-devnet-burner-v1';
 
 export interface BurnerBalances {
-  sol: number;
-  mUsdc: number;
+  sol: number | null;
+  mUsdc: number | null;
 }
 
 export function getOrCreateBurnerKeypair(): Keypair {
@@ -85,17 +85,19 @@ export async function fetchBurnerBalances(
 ): Promise<BurnerBalances> {
   const ata = getAssociatedTokenAddressSync(PM_AMM_DEVNET_MUSDC_MINT, owner);
   const [lamports, tokenResp] = await Promise.all([
-    connection.getBalance(owner, 'confirmed').catch(() => 0),
+    connection.getBalance(owner, 'confirmed'),
     connection.getTokenAccountBalance(ata, 'confirmed').catch(() => null),
   ]);
-  const mUsdc = tokenResp?.value?.uiAmount ?? 0;
   return {
     sol: lamports / LAMPORTS_PER_SOL,
-    mUsdc,
+    mUsdc: tokenResp?.value?.uiAmount ?? 0,
   };
 }
 
-export async function requestDevnetFaucet(walletPubkey: string): Promise<{
+export async function requestDevnetFaucet(
+  walletPubkey: string,
+  role: 'player' | 'builder' = 'player'
+): Promise<{
   ok: boolean;
   amount?: number;
   sol?: number;
@@ -105,7 +107,7 @@ export async function requestDevnetFaucet(walletPubkey: string): Promise<{
   const res = await fetch('/api/pm-amm/faucet', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ wallet: walletPubkey }),
+    body: JSON.stringify({ wallet: walletPubkey, role }),
   });
   const data = (await res.json()) as {
     ok?: boolean;

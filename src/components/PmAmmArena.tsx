@@ -6,6 +6,9 @@ import { Connection, Keypair, PublicKey, Transaction, VersionedTransaction } fro
 import { getAssociatedTokenAddressSync } from '@solana/spl-token';
 import { AnchorProvider } from '@anchor-lang/core';
 import {
+  BetVaultAccount,
+  GroupMarketAccount,
+  LpPositionAccount,
   MarketAccount,
   PmAmmClient,
   SwapDirection,
@@ -15,14 +18,19 @@ import {
 } from '@pm-amm/sdk';
 import { formatTimeRemaining, simulateLpDeposit } from '@pm-amm/sdk/math';
 import {
+  ArrowRightLeft,
   Check,
   Coins,
   Copy,
   Droplets,
   ExternalLink,
+  Gavel,
   Layers,
   Plus,
   RefreshCw,
+  ShieldCheck,
+  Swords,
+  Timer,
   Wallet,
   Zap,
 } from 'lucide-react';
@@ -44,6 +52,40 @@ import {
   requestDevnetFaucet,
   resetBurnerKeypair,
 } from '@/lib/pmAmmBurner';
+import {
+  AtomicBundlePlan,
+  DEFAULT_TRADER_MANDATE,
+  DecodedBetVault,
+  DecodedGroupArena,
+  LpDecayTelemetry,
+  TraderMandateConfig,
+  buildAtomicGroupArbBasket,
+  buildAtomicHarvestAndRedeemBundle,
+  computeLpDecayTelemetry,
+  decodeBetVaultAccount,
+  decodeGroupArena,
+  evaluateMandatePreflight,
+  measureRoundTripHaircut,
+} from '@/lib/pmAmmEdges';
+import {
+  AtomicHarvesterPanel,
+  ConvictionDuelsPanel,
+  DeparturesBoard,
+  GroupArbPanel,
+  HaircutFairOddsPanel,
+  LaunchDraftBanner,
+  MandateGuardPanel,
+  ResolutionProofCard,
+} from './pmAmm/PmAmmEdgeSuite';
+
+export interface PmAmmLaunchDraft {
+  name: string;
+  initialPriceBps: number;
+  referenceYesPct?: number;
+  sourceLabel?: string;
+}
+
+export type ArenaView = 'pools' | 'harvester' | 'duels' | 'groups' | 'proof';
 
 interface LoadedMarket {
   publicKey: PublicKey;
@@ -66,6 +108,9 @@ interface UserMarketBalances {
 
 interface PmAmmArenaProps {
   prefillQuestion?: string;
+  launchDraft?: PmAmmLaunchDraft | null;
+  onLaunchDraftConsumed?: () => void;
+  initialView?: ArenaView;
 }
 
 const SWAP_DIRECTIONS: { id: SwapDirection; label: string; short: string; inUnit: 'mUSDC' | 'YES' | 'NO'; outUnit: 'YES' | 'NO' | 'mUSDC' }[] = [
@@ -77,15 +122,23 @@ const SWAP_DIRECTIONS: { id: SwapDirection; label: string; short: string; inUnit
   { id: 'noToYes', label: 'Flip NO → YES (0% Fee)', short: 'NO→YES', inUnit: 'NO', outUnit: 'YES' },
 ];
 
-export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
+export function PmAmmArena({
+  prefillQuestion,
+  launchDraft,
+  onLaunchDraftConsumed,
+  initialView,
+}: PmAmmArenaProps) {
   const wallet = useWallet();
   const [signerMode, setSignerMode] = useState<'burner' | 'adapter'>('burner');
   const [burner, setBurner] = useState<Keypair | null>(null);
-  const [balances, setBalances] = useState<BurnerBalances>({ sol: 0, mUsdc: 0 });
+  const [balances, setBalances] = useState<BurnerBalances>({ sol: null, mUsdc: null });
   const [faucetLoading, setFaucetLoading] = useState(false);
 
   const [markets, setMarkets] = useState<LoadedMarket[]>([]);
   const [loadingMarkets, setLoadingMarkets] = useState(false);
+  const [chainSynced, setChainSynced] = useState(false);
+  const [lastChainSync, setLastChainSync] = useState<number | null>(null);
+  const [ageNow, setAgeNow] = useState(() => Date.now());
   const [selectedPda, setSelectedPda] = useState<string>('');
   const [marketFilter, setMarketFilter] = useState<'active' | 'all'>('active');
   const [searchQuery, setSearchQuery] = useState('');
@@ -108,6 +161,22 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
   const [receipts, setReceipts] = useState<TxReceipt[]>([]);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
+  // Flagship edge suite state
+  const [arenaView, setArenaView] = useState<ArenaView>(initialView ?? 'pools');
+  const [referenceYesPct, setReferenceYesPct] = useState<number>(50);
+  const [haircutSide, setHaircutSide] = useState<'yes' | 'no'>('yes');
+  const [activeDraft, setActiveDraft] = useState<PmAmmLaunchDraft | null>(null);
+  const [mandate, setMandate] = useState<TraderMandateConfig>(DEFAULT_TRADER_MANDATE);
+  const [exceptionApproved, setExceptionApproved] = useState(false);
+  const [lpAccount, setLpAccount] = useState<LpPositionAccount | null>(null);
+  const [harvestPlan, setHarvestPlan] = useState<AtomicBundlePlan | null>(null);
+  const [vaults, setVaults] = useState<DecodedBetVault[]>([]);
+  const [loadingVaults, setLoadingVaults] = useState(false);
+  const [selectedVaultPda, setSelectedVaultPda] = useState<string>('');
+  const [copiedVault, setCopiedVault] = useState<string | null>(null);
+  const [groups, setGroups] = useState<DecodedGroupArena[]>([]);
+  const [loadingGroups, setLoadingGroups] = useState(false);
+
   const lastFetchRef = useRef<number>(0);
 
   useEffect(() => {
@@ -115,6 +184,27 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       setNewName(prefillQuestion);
     }
   }, [prefillQuestion, newName]);
+
+  // 1-click market draft from a live screener or Gamma quote
+  useEffect(() => {
+    if (!launchDraft) return;
+    const cleanName = launchDraft.name.trim().slice(0, 62);
+    setActiveDraft(launchDraft);
+    setNewName(cleanName);
+    setNewInitPct(Math.min(99, Math.max(1, launchDraft.initialPriceBps / 100)));
+    if (typeof launchDraft.referenceYesPct === 'number') {
+      setReferenceYesPct(launchDraft.referenceYesPct);
+    }
+    setCreateOpen(true);
+    setArenaView('pools');
+    setStatusNotice({
+      kind: 'ok',
+      text: `Market draft initialized at ${(launchDraft.initialPriceBps / 100).toFixed(1)}% YES from ${
+        launchDraft.sourceLabel || 'Sovereign Signal'
+      }. Review and sign to deploy on Devnet.`,
+    });
+    onLaunchDraftConsumed?.();
+  }, [launchDraft, onLaunchDraftConsumed]);
 
   useEffect(() => {
     setBurner(getOrCreateBurnerKeypair());
@@ -159,8 +249,12 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
 
   const refreshBalances = useCallback(async () => {
     if (!activePubkey) return;
-    const b = await fetchBurnerBalances(devnetConn, activePubkey);
-    setBalances(b);
+    try {
+      const b = await fetchBurnerBalances(devnetConn, activePubkey);
+      setBalances(b);
+    } catch {
+      setBalances({ sol: null, mUsdc: null });
+    }
   }, [activePubkey, devnetConn]);
 
   const refreshMarkets = useCallback(
@@ -189,6 +283,8 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
           });
 
         setMarkets(decodedList);
+        setChainSynced(true);
+        setLastChainSync(Date.now());
         if (decodedList.length > 0) {
           setSelectedPda((prev) =>
             prev && decodedList.some((m) => m.decoded.publicKey === prev)
@@ -197,6 +293,10 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
           );
         }
       } catch (err) {
+        setMarkets([]);
+        setSelectedPda('');
+        setChainSynced(false);
+        setBalances({ sol: null, mUsdc: null });
         setStatusNotice({
           kind: 'err',
           text: formatSdkError(err),
@@ -211,6 +311,11 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
   useEffect(() => {
     void refreshMarkets(true);
   }, [refreshMarkets]);
+
+  useEffect(() => {
+    const id = setInterval(() => setAgeNow(Date.now()), 5_000);
+    return () => clearInterval(id);
+  }, []);
 
   useEffect(() => {
     void refreshBalances();
@@ -238,6 +343,8 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
     );
   }, [markets, visibleMarkets, selectedPda]);
 
+  const displayMarket = selectedMarket;
+
   const refreshSelectedPosition = useCallback(async () => {
     if (!selectedMarket || !activePubkey) {
       setUserPos({ yes: 0, no: 0, lpShares: 0 });
@@ -252,6 +359,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
         devnetConn.getTokenAccountBalance(noAta, 'confirmed').catch(() => null),
         ro.fetchLpPosition(selectedMarket.publicKey, activePubkey).catch(() => null),
       ]);
+      setLpAccount(lpAcct);
       setUserPos({
         yes: yesBal?.value?.uiAmount ?? 0,
         no: noBal?.value?.uiAmount ?? 0,
@@ -296,6 +404,96 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
     );
   }, [selectedMarket, lpDepositInput]);
 
+  const lpTelemetry: LpDecayTelemetry | null = useMemo(() => {
+    if (!displayMarket) return null;
+    return computeLpDecayTelemetry(
+      displayMarket.publicKey,
+      displayMarket.raw,
+      lpAccount,
+      userPos.yes,
+      userPos.no,
+      Math.floor(Date.now() / 1000)
+    );
+  }, [displayMarket, lpAccount, userPos.yes, userPos.no]);
+
+  const isZeroFeeFlip = direction === 'yesToNo' || direction === 'noToYes';
+
+  const tradeHaircutBps = useMemo(() => {
+    if (!displayMarket) return 400;
+    const amt = Number(amountInput);
+    if (!Number.isFinite(amt) || amt <= 0) return 400;
+    const side: 'yes' | 'no' = direction === 'usdcToNo' || direction === 'noToYes' ? 'no' : 'yes';
+    const rows = measureRoundTripHaircut(displayMarket.raw, side, [amt]);
+    return rows[0]?.roundTripHaircutBps ?? 400;
+  }, [displayMarket, direction, amountInput]);
+
+  const mandateDecision = useMemo(
+    () =>
+      evaluateMandatePreflight(mandate, {
+        spendUsdc: Number(amountInput) || 0,
+        isZeroFeeFlip,
+        roundTripHaircutBps: isZeroFeeFlip ? 0 : tradeHaircutBps,
+        poolTvlUsdc: displayMarket?.decoded.poolValueUsdc ?? 0,
+        remainingSecs: displayMarket?.decoded.remainingSecs ?? 0,
+        oneTimeExceptionApproved: exceptionApproved,
+      }),
+    [mandate, amountInput, isZeroFeeFlip, tradeHaircutBps, displayMarket, exceptionApproved]
+  );
+
+  // Exceptions are exact and one-shot: changing trade parameters revokes them.
+  useEffect(() => {
+    setExceptionApproved(false);
+  }, [direction, amountInput, selectedPda]);
+
+  const selectedVault = useMemo(
+    () => vaults.find((v) => v.publicKey === selectedVaultPda) ?? vaults[0] ?? null,
+    [vaults, selectedVaultPda]
+  );
+
+  const refreshVaults = useCallback(async () => {
+    setLoadingVaults(true);
+    try {
+      const ro = PmAmmClient.readOnly(devnetConn, PM_AMM_PROGRAM_ID, PM_AMM_DEVNET_MUSDC_MINT);
+      const all = await ro.fetchAllBetVaults();
+      const nowSecs = Math.floor(Date.now() / 1000);
+      const decoded = all
+        .map((v) => decodeBetVaultAccount(v.publicKey, v.account as BetVaultAccount, nowSecs))
+        .sort((a, b) => b.totalPotUsdc - a.totalPotUsdc);
+      setVaults(decoded);
+      setSelectedVaultPda((prev) =>
+        prev && decoded.some((v) => v.publicKey === prev) ? prev : decoded[0]?.publicKey ?? ''
+      );
+    } catch (err) {
+      setStatusNotice({ kind: 'err', text: formatSdkError(err) });
+    } finally {
+      setLoadingVaults(false);
+    }
+  }, [devnetConn]);
+
+  const refreshGroups = useCallback(async () => {
+    setLoadingGroups(true);
+    try {
+      const ro = PmAmmClient.readOnly(devnetConn, PM_AMM_PROGRAM_ID, PM_AMM_DEVNET_MUSDC_MINT);
+      const all = await ro.fetchAllGroups();
+      const marketMap = new Map(
+        markets.map((m) => [m.decoded.publicKey, { raw: m.raw, decoded: m.decoded }])
+      );
+      const decoded = all.map((g) =>
+        decodeGroupArena(g.publicKey, g.account as GroupMarketAccount, marketMap)
+      );
+      setGroups(decoded);
+    } catch (err) {
+      setStatusNotice({ kind: 'err', text: formatSdkError(err) });
+    } finally {
+      setLoadingGroups(false);
+    }
+  }, [devnetConn, markets]);
+
+  useEffect(() => {
+    if (arenaView === 'duels' && vaults.length === 0) void refreshVaults();
+    if (arenaView === 'groups' && groups.length === 0) void refreshGroups();
+  }, [arenaView, vaults.length, groups.length, refreshVaults, refreshGroups]);
+
   const pushReceipt = (label: string, sig: string) => {
     setReceipts((prev) => [
       { id: `${sig}-${Date.now()}`, label, sig, ts: new Date().toLocaleTimeString() },
@@ -316,17 +514,17 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       raw.includes('Bad gateway') ||
       raw.includes('unreachable')
     ) {
-      return 'Devnet RPC is blocked in this local preview sandbox — switch to LMSR Instant or test live Devnet on Vercel.';
+      return 'Devnet RPC is unreachable from this environment. No synthetic market is shown; retry on a network that can reach Solana Devnet.';
     }
     return raw.length > 260 ? `${raw.slice(0, 260)}…` : raw;
   };
 
-  const handleFaucet = async () => {
+  const handleFaucet = async (role: 'player' | 'builder' = 'player') => {
     if (!activePubkey) return;
     setFaucetLoading(true);
     setStatusNotice(null);
     try {
-      const res = await requestDevnetFaucet(activePubkey.toBase58());
+      const res = await requestDevnetFaucet(activePubkey.toBase58(), role);
       if (res.ok) {
         setStatusNotice({
           kind: 'ok',
@@ -351,13 +549,25 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
     if (!selectedMarket || !quotePreview) return;
     const client = getSigningClient();
     if (!client) {
-      setStatusNotice({ kind: 'err', text: 'Connect Phantom/Solflare or switch to 1-Click Judge Demo Burner.' });
+      setStatusNotice({ kind: 'err', text: 'Connect Phantom/Solflare or switch to 1-Click Devnet Burner.' });
+      return;
+    }
+    if (balances.sol === null) {
+      setStatusNotice({ kind: 'err', text: 'Live SOL balance is unavailable. Sync Devnet RPC before trading.' });
       return;
     }
     if (balances.sol < 0.002) {
       setStatusNotice({
         kind: 'err',
         text: 'Insufficient Devnet SOL for gas (~0.003 SOL needed). Claim faucet or drip from faucet.solana.com.',
+      });
+      return;
+    }
+
+    if (mandateDecision.status === 'REFUSE') {
+      setStatusNotice({
+        kind: 'err',
+        text: `${mandateDecision.summary} — ${mandateDecision.detail}`,
       });
       return;
     }
@@ -371,8 +581,25 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
         quotePreview.rawIn,
         quotePreview.minOut
       );
-      pushReceipt(`${direction} (${amountInput})`, sig);
-      setStatusNotice({ kind: 'ok', text: `On-chain swap confirmed on ${selectedMarket.decoded.name}!`, sig });
+      pushReceipt(
+        `${mandateDecision.status === 'EXCEPTION_GRANTED' ? 'EXCEPTION · ' : ''}${direction} (${amountInput})`,
+        sig
+      );
+      if (!isZeroFeeFlip) {
+        setMandate((prev) => ({
+          ...prev,
+          spentTodayUsdc: Number((prev.spentTodayUsdc + (Number(amountInput) || 0)).toFixed(2)),
+        }));
+      }
+      setExceptionApproved(false);
+      setStatusNotice({
+        kind: 'ok',
+        text:
+          mandateDecision.status === 'EXCEPTION_GRANTED'
+            ? `One-time exception executed. Standing mandate unchanged. Swap confirmed on ${selectedMarket.decoded.name}!`
+            : `Mandate-compliant swap confirmed on ${selectedMarket.decoded.name}!`,
+        sig,
+      });
       await Promise.all([refreshMarkets(true), refreshBalances(), refreshSelectedPosition()]);
     } catch (err) {
       setStatusNotice({ kind: 'err', text: formatSdkError(err) });
@@ -387,7 +614,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
     if (!Number.isFinite(amt) || amt <= 0) return;
     const client = getSigningClient();
     if (!client) {
-      setStatusNotice({ kind: 'err', text: 'Connect wallet or activate Judge Demo Burner first.' });
+      setStatusNotice({ kind: 'err', text: 'Connect wallet or activate Devnet Burner first.' });
       return;
     }
 
@@ -409,17 +636,34 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
     e.preventDefault();
     const client = getSigningClient();
     if (!client) {
-      setStatusNotice({ kind: 'err', text: 'Connect wallet or activate Judge Demo Burner first.' });
+      setStatusNotice({ kind: 'err', text: 'Connect wallet or activate Devnet Burner first.' });
       return;
     }
     const cleanName = newName.trim().slice(0, 62);
-    const hours = Math.max(0.1, Number(newHours) || 24);
-    const durationSecs = Math.max(360, Math.round(hours * 3600));
-    const depositUsdc = Math.max(10, Number(newLiquidity) || 50);
+    const hours = Number(newHours);
+    const depositUsdc = Number(newLiquidity);
     const initialPriceBps = Math.min(9900, Math.max(100, Math.round(newInitPct * 100)));
 
     if (!cleanName) {
       setStatusNotice({ kind: 'err', text: 'Enter a market question (1–62 chars).' });
+      return;
+    }
+    if (!Number.isFinite(depositUsdc) || depositUsdc < 10) {
+      setStatusNotice({ kind: 'err', text: 'Enter initial mUSDC liquidity of at least 10.' });
+      return;
+    }
+    // On-chain bound: 5 min ≤ market duration ≤ 30 days. We keep a 6 min floor
+    // so 0.1h is always valid, and accept any decimal (e.g. 24 or 23.8 hours).
+    if (!Number.isFinite(hours) || hours < 0.1 || hours > 720) {
+      setStatusNotice({
+        kind: 'err',
+        text: 'Enter a valid duration between 0.1 hours (6 minutes) and 720 hours (30 days). 24 = 24 hours.',
+      });
+      return;
+    }
+    const durationSecs = Math.max(360, Math.round(hours * 3600));
+    if (balances.sol === null) {
+      setStatusNotice({ kind: 'err', text: 'Live SOL balance is unavailable. Sync Devnet RPC before creating a market.' });
       return;
     }
     if (balances.sol < 0.04) {
@@ -448,6 +692,280 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       setSelectedPda(res.marketPda);
       setCreateOpen(false);
       await Promise.all([refreshMarkets(true), refreshBalances()]);
+    } catch (err) {
+      setStatusNotice({ kind: 'err', text: formatSdkError(err) });
+    } finally {
+      setTxPending(null);
+    }
+  };
+
+  const buildHarvestPlanFor = useCallback(
+    async (market: LoadedMarket): Promise<AtomicBundlePlan> => {
+      const client = getSigningClient();
+      if (!client || !activePubkey) {
+        throw new Error('Connect Phantom/Solflare or activate the Devnet Burner first.');
+      }
+      const telemetry = computeLpDecayTelemetry(
+        market.publicKey,
+        market.raw,
+        lpAccount,
+        userPos.yes,
+        userPos.no
+      );
+      // Safety buffer: only redeem pairs that certainly exist after the atomic claim.
+      const safePairs =
+        Math.min(
+          telemetry.estRedeemablePairsUsdc,
+          userPos.yes + telemetry.estReleasableYes,
+          userPos.no + telemetry.estReleasableNo
+        ) * 0.98;
+      const redeemPairMicro = Math.max(0, Math.floor(safePairs * 1e6));
+      return buildAtomicHarvestAndRedeemBundle(client, market.publicKey, activePubkey, {
+        hasLpPosition: userPos.lpShares > 0,
+        redeemPairMicro,
+        collateralMint: PM_AMM_DEVNET_MUSDC_MINT,
+      });
+    },
+    [getSigningClient, activePubkey, lpAccount, userPos.yes, userPos.no, userPos.lpShares]
+  );
+
+  const handleHarvestPreview = async (pda?: string) => {
+    const target = pda
+      ? markets.find((m) => m.decoded.publicKey === pda)
+      : selectedMarket ?? displayMarket;
+    if (!target) return;
+    if (pda) setSelectedPda(pda);
+    setTxPending('Simulating atomic harvest…');
+    try {
+      const plan = await buildHarvestPlanFor(target);
+      setHarvestPlan(plan);
+      setStatusNotice({
+        kind: 'ok',
+        text: `Atomic bundle ready: ${plan.instructionCount} ixs · ${plan.estimatedTxBytes}/1,232 bytes · ${plan.computeUnitBudget.toLocaleString()} CU.`,
+      });
+    } catch (err) {
+      setStatusNotice({ kind: 'err', text: formatSdkError(err) });
+    } finally {
+      setTxPending(null);
+    }
+  };
+
+  const handleHarvestExecute = async (pda?: string) => {
+    const target = pda ? markets.find((m) => m.decoded.publicKey === pda) : selectedMarket;
+    if (!target) return;
+    if (pda) setSelectedPda(pda);
+    const client = getSigningClient();
+    if (!client) {
+      setStatusNotice({ kind: 'err', text: 'Connect wallet or activate Devnet Burner first.' });
+      return;
+    }
+    setTxPending('Signing atomic accrue + harvest + redeem…');
+    setStatusNotice(null);
+    try {
+      const plan = await buildHarvestPlanFor(target);
+      setHarvestPlan(plan);
+      const sig = await client.sendIxs(plan.ixs);
+      pushReceipt(plan.label, sig);
+      setStatusNotice({
+        kind: 'ok',
+        text: `1-signature atomic harvest confirmed (${plan.instructionCount} ixs, ${plan.estimatedTxBytes} bytes).`,
+        sig,
+      });
+      setMandate((prev) => ({ ...prev, spentTodayUsdc: prev.spentTodayUsdc }));
+      await Promise.all([refreshMarkets(true), refreshBalances(), refreshSelectedPosition()]);
+    } catch (err) {
+      setStatusNotice({ kind: 'err', text: formatSdkError(err) });
+    } finally {
+      setTxPending(null);
+    }
+  };
+
+  const handleVaultCreate = async (input: {
+    name: string;
+    commitMins: number;
+    marketMins: number;
+    minTotal: number;
+    lpBps: number;
+  }) => {
+    const client = getSigningClient();
+    if (!client) {
+      setStatusNotice({ kind: 'err', text: 'Connect wallet or activate Devnet Burner first.' });
+      return;
+    }
+    setTxPending('Creating Conviction Duel on Devnet…');
+    setStatusNotice(null);
+    try {
+      const res = await client.send.createBetVault({
+        name: input.name.trim().slice(0, 32) || 'Sovereign Conviction Duel',
+        commitDurationSecs: Math.max(60, Math.round(input.commitMins * 60)),
+        marketDurationSecs: Math.max(300, Math.round(input.marketMins * 60)),
+        minTotal: Math.max(1, input.minTotal),
+        lpBps: Math.min(10_000, Math.max(0, Math.round(input.lpBps))),
+      });
+      pushReceipt(`Create Duel: ${input.name}`, res.signature);
+      setStatusNotice({
+        kind: 'ok',
+        text: `Conviction Duel created (${res.betVaultPda.slice(0, 6)}…). Stake both sides, then launch the pot into pm-AMM liquidity.`,
+        sig: res.signature,
+      });
+      setSelectedVaultPda(res.betVaultPda);
+      await Promise.all([refreshVaults(), refreshBalances()]);
+    } catch (err) {
+      setStatusNotice({ kind: 'err', text: formatSdkError(err) });
+    } finally {
+      setTxPending(null);
+    }
+  };
+
+  const handleVaultCommit = async (vault: DecodedBetVault, side: 'yes' | 'no', amount: number) => {
+    const client = getSigningClient();
+    if (!client) {
+      setStatusNotice({ kind: 'err', text: 'Connect wallet or activate Devnet Burner first.' });
+      return;
+    }
+    if (!Number.isFinite(amount) || amount <= 0) {
+      setStatusNotice({ kind: 'err', text: 'Enter a positive mUSDC stake.' });
+      return;
+    }
+    setTxPending(`Staking ${side.toUpperCase()} in Conviction Duel…`);
+    setStatusNotice(null);
+    try {
+      const sig = await client.send.betCommit(new PublicKey(vault.publicKey), side, amount);
+      pushReceipt(`Duel Stake ${side.toUpperCase()} $${amount}`, sig);
+      setStatusNotice({
+        kind: 'ok',
+        text: `Stake confirmed. Plinto floor: winners keep ≥ 1.0x principal.`,
+        sig,
+      });
+      await Promise.all([refreshVaults(), refreshBalances()]);
+    } catch (err) {
+      setStatusNotice({ kind: 'err', text: formatSdkError(err) });
+    } finally {
+      setTxPending(null);
+    }
+  };
+
+  const handleVaultLaunch = async (vault: DecodedBetVault) => {
+    const client = getSigningClient();
+    if (!client) return;
+    setTxPending('Launching duel pot into pm-AMM liquidity…');
+    setStatusNotice(null);
+    try {
+      const res = await client.send.launchBetVault(new PublicKey(vault.publicKey));
+      pushReceipt(`Launch Duel → Market ${res.marketPda.slice(0, 6)}…`, res.signature);
+      setStatusNotice({
+        kind: 'ok',
+        text: `Duel launched into live pm-AMM market ${res.marketPda.slice(0, 6)}… with ${vault.effectiveLpBps / 100}% of pot as liquidity.`,
+        sig: res.signature,
+      });
+      setSelectedPda(res.marketPda);
+      await Promise.all([refreshVaults(), refreshMarkets(true)]);
+    } catch (err) {
+      setStatusNotice({ kind: 'err', text: formatSdkError(err) });
+    } finally {
+      setTxPending(null);
+    }
+  };
+
+  const handleVaultClaim = async (vault: DecodedBetVault) => {
+    const client = getSigningClient();
+    if (!client) return;
+    setTxPending('Claiming duel winnings…');
+    try {
+      const sig = await client.send.claimBet(new PublicKey(vault.publicKey));
+      pushReceipt('Claim Duel Winnings', sig);
+      setStatusNotice({ kind: 'ok', text: 'Duel payout claimed to your mUSDC ATA.', sig });
+      await Promise.all([refreshVaults(), refreshBalances()]);
+    } catch (err) {
+      setStatusNotice({ kind: 'err', text: formatSdkError(err) });
+    } finally {
+      setTxPending(null);
+    }
+  };
+
+  const handleVaultRefund = async (vault: DecodedBetVault) => {
+    const client = getSigningClient();
+    if (!client) return;
+    setTxPending('Refunding duel stake…');
+    try {
+      const sig = await client.send.refundBet(new PublicKey(vault.publicKey));
+      pushReceipt('Refund Duel Stake', sig);
+      setStatusNotice({ kind: 'ok', text: 'Stake refunded.', sig });
+      await Promise.all([refreshVaults(), refreshBalances()]);
+    } catch (err) {
+      setStatusNotice({ kind: 'err', text: formatSdkError(err) });
+    } finally {
+      setTxPending(null);
+    }
+  };
+
+  const copyVaultBlink = async (vault: DecodedBetVault) => {
+    const actionApi = `${SOVEREIGN_PREDICT_URL}/api/actions/bet-vault?cluster=devnet&vault=${encodeURIComponent(
+      vault.publicKey
+    )}`;
+    const dialUrl = `https://dial.to/?action=${encodeURIComponent(`solana-action:${actionApi}`)}`;
+    try {
+      await navigator.clipboard.writeText(dialUrl);
+      setCopiedVault(vault.publicKey);
+      setTimeout(() => setCopiedVault(null), 1800);
+    } catch {
+      // ignore clipboard failures
+    }
+  };
+
+  const handleGroupBasket = async (group: DecodedGroupArena, side: 'yes' | 'no') => {
+    const client = getSigningClient();
+    if (!client || !activePubkey) {
+      setStatusNotice({ kind: 'err', text: 'Connect wallet or activate Devnet Burner first.' });
+      return;
+    }
+    const legs = group.legs
+      .map((leg) => {
+        const found = markets.find((m) => m.decoded.publicKey === leg.marketPda);
+        return found ? { marketPda: leg.marketPda, raw: found.raw } : null;
+      })
+      .filter((l): l is { marketPda: string; raw: MarketAccount } => Boolean(l));
+    if (legs.length < 2) {
+      setStatusNotice({ kind: 'err', text: 'Need at least 2 live legs to build the basket.' });
+      return;
+    }
+    setTxPending('Signing atomic Σ p_i rebalance basket…');
+    setStatusNotice(null);
+    try {
+      const plan = await buildAtomicGroupArbBasket(
+        client,
+        activePubkey,
+        legs,
+        side,
+        Math.min(50, Math.max(5, legs.length * 5)),
+        PM_AMM_DEVNET_MUSDC_MINT
+      );
+      const sig = await client.sendIxs(plan.ixs);
+      pushReceipt(plan.label, sig);
+      setStatusNotice({
+        kind: 'ok',
+        text: `Atomic ${legs.length}-leg basket confirmed (${plan.instructionCount} ixs, ${plan.estimatedTxBytes} bytes).`,
+        sig,
+      });
+      await Promise.all([refreshMarkets(true), refreshBalances(), refreshGroups()]);
+    } catch (err) {
+      setStatusNotice({ kind: 'err', text: formatSdkError(err) });
+    } finally {
+      setTxPending(null);
+    }
+  };
+
+  const handleResolveMarket = async (side: 'yes' | 'no') => {
+    if (!selectedMarket) return;
+    const client = getSigningClient();
+    if (!client) return;
+    setTxPending(`Resolving market ${side.toUpperCase()}…`);
+    setStatusNotice(null);
+    try {
+      const sig = await client.send.resolveMarket(selectedMarket.publicKey, side);
+      pushReceipt(`Resolve Market ${side.toUpperCase()}`, sig);
+      setStatusNotice({ kind: 'ok', text: `Market resolved ${side.toUpperCase()} on Devnet.`, sig });
+      await refreshMarkets(true);
     } catch (err) {
       setStatusNotice({ kind: 'err', text: formatSdkError(err) });
     } finally {
@@ -498,8 +1016,21 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
         <div className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-[#14F195]/40 bg-[#14F195]/15 px-3 py-1 font-mono text-[11px] font-bold text-[#14F195]">
-                <Zap className="h-3.5 w-3.5" /> LIVE ON-CHAIN DEVNET · $PREDICT pm-AMM
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-mono text-[11px] font-bold ${
+                  chainSynced
+                    ? 'border-[#14F195]/40 bg-[#14F195]/15 text-[#14F195]'
+                    : 'border-amber-400/50 bg-amber-500/15 text-amber-200'
+                }`}
+              >
+                <Zap className="h-3.5 w-3.5" />
+                {chainSynced
+                  ? `LIVE ON-CHAIN DEVNET · updated ${
+                      lastChainSync
+                        ? `${Math.max(0, Math.floor((ageNow - lastChainSync) / 1000))}s ago`
+                        : 'just now'
+                    }`
+                  : 'DEVNET RPC OFFLINE · NO MARKET DATA'}
               </span>
               <span className="clay-pill rounded-full px-2.5 py-1 font-mono text-[11px] text-[#00F0FF]">
                 Program: GV1FM…N16y
@@ -542,16 +1073,18 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
         <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
           <div className="rounded-xl border border-white/10 bg-black/30 p-3">
             <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400">On-Chain Markets</span>
-            <p className="mt-0.5 font-mono text-lg font-bold text-white">{markets.length}</p>
+            <p className="mt-0.5 font-mono text-lg font-bold text-white">{chainSynced ? markets.length : '—'}</p>
           </div>
           <div className="rounded-xl border border-white/10 bg-black/30 p-3">
             <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400">Indexed Pool TVL</span>
-            <p className="mt-0.5 font-mono text-lg font-bold text-[#14F195]">${totalTvlUsdc.toFixed(2)} mUSDC</p>
+            <p className="mt-0.5 font-mono text-lg font-bold text-[#14F195]">{chainSynced ? `$${totalTvlUsdc.toFixed(2)} mUSDC` : '—'}</p>
           </div>
           <div className="rounded-xl border border-white/10 bg-black/30 p-3">
             <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400">Your mUSDC / SOL</span>
             <p className="mt-0.5 font-mono text-sm font-bold text-[#00F0FF]">
-              {balances.mUsdc.toFixed(2)} · {balances.sol.toFixed(3)} SOL
+              {chainSynced && balances.mUsdc !== null && balances.sol !== null
+                ? `${balances.mUsdc.toFixed(2)} · ${balances.sol.toFixed(3)} SOL`
+                : '—'}
             </p>
           </div>
           <div className="rounded-xl border border-white/10 bg-black/30 p-3">
@@ -602,12 +1135,22 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => void handleFaucet()}
+            onClick={() => void handleFaucet('player')}
             disabled={faucetLoading || !activePubkey}
             className="clay-pill inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border-[#14F195]/50 px-3.5 py-2 font-mono text-xs font-bold text-[#14F195] disabled:opacity-50"
           >
             <Droplets className="h-3.5 w-3.5" />
             {faucetLoading ? 'Dripping…' : 'Claim 1,000 mUSDC'}
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleFaucet('builder')}
+            disabled={faucetLoading || !activePubkey}
+            title="Builder role funds larger mUSDC + SOL for market & BetVault creation"
+            className="clay-pill inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border-[#B829EA]/50 px-3.5 py-2 font-mono text-xs font-bold text-[#D8B4FE] disabled:opacity-50"
+          >
+            <Layers className="h-3.5 w-3.5" />
+            Builder Faucet
           </button>
           <a
             href="https://faucet.solana.com/"
@@ -655,7 +1198,189 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
         </div>
       )}
 
-      {/* Main Grid: Markets List + Execution Ticket */}
+      {activeDraft && <LaunchDraftBanner draft={activeDraft} onDismiss={() => setActiveDraft(null)} />}
+
+      {/* Flagship Edge Sub-Tabs (modular Tier 0 → Edge 1 → Edge 2 → Edge 3 → Edge 4) */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {(
+          [
+            { id: 'pools', label: 'Binary Pools + Fair-Odds Guard', icon: Zap },
+            { id: 'harvester', label: 'dC_t Decay & Atomic Harvester', icon: Timer },
+            { id: 'duels', label: 'Conviction Duels (BetVault v2)', icon: Swords },
+            { id: 'groups', label: 'GroupMarket Σ p_i Arb', icon: ArrowRightLeft },
+            { id: 'proof', label: 'Evidence Resolver', icon: Gavel },
+          ] as const
+        ).map((tab) => {
+          const Icon = tab.icon;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setArenaView(tab.id)}
+              className={`clay-pill inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 font-mono text-[11px] font-semibold transition active:scale-95 ${
+                arenaView === tab.id
+                  ? 'border-[#14F195]/70 text-[#14F195]'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {arenaView === 'pools' && displayMarket && (
+        <div className="space-y-2">
+          <HaircutFairOddsPanel
+            market={displayMarket.raw}
+            decoded={displayMarket.decoded}
+            referenceYesPct={referenceYesPct}
+            onReferenceYesPctChange={setReferenceYesPct}
+            side={haircutSide}
+            onSideChange={setHaircutSide}
+          />
+        </div>
+      )}
+
+      {arenaView === 'harvester' && (
+        <div className="grid gap-4 lg:grid-cols-12">
+          <div className="lg:col-span-7">
+            <AtomicHarvesterPanel
+              telemetry={lpTelemetry}
+              walletYes={userPos.yes}
+              walletNo={userPos.no}
+              plan={harvestPlan}
+              onPreview={() => void handleHarvestPreview()}
+              onExecute={() => void handleHarvestExecute()}
+              txPending={Boolean(txPending)}
+              hasSigner={Boolean(activePubkey) && Boolean(selectedMarket)}
+            />
+          </div>
+          <div className="lg:col-span-5">
+            <DeparturesBoard
+              markets={markets}
+              onSelectMarket={(pda) => {
+                setSelectedPda(pda);
+                setHarvestPlan(null);
+              }}
+              onHarvestMarket={(pda) => void handleHarvestExecute(pda)}
+              txPending={Boolean(txPending)}
+            />
+          </div>
+        </div>
+      )}
+
+      {arenaView === 'duels' && (
+        <ConvictionDuelsPanel
+          vaults={vaults}
+          loading={loadingVaults}
+          selectedVault={selectedVault}
+          onSelectVault={setSelectedVaultPda}
+          onRefresh={() => void refreshVaults()}
+          onCreate={handleVaultCreate}
+          onCommit={handleVaultCommit}
+          onLaunch={handleVaultLaunch}
+          onClaim={handleVaultClaim}
+          onRefund={handleVaultRefund}
+          onCopyBlink={(v) => void copyVaultBlink(v)}
+          copiedVault={copiedVault}
+          txPending={Boolean(txPending)}
+          activePubkey={activePubkey?.toBase58() ?? null}
+        />
+      )}
+
+      {arenaView === 'groups' && (
+        <GroupArbPanel
+          groups={groups}
+          loading={loadingGroups}
+          onRefresh={() => void refreshGroups()}
+          onExecuteBasket={(g, side) => void handleGroupBasket(g, side)}
+          txPending={Boolean(txPending)}
+        />
+      )}
+
+      {arenaView === 'proof' && (
+        <div className="grid gap-4 lg:grid-cols-12">
+          <div className="space-y-3 lg:col-span-7">
+            {displayMarket ? (
+              <ResolutionProofCard
+                marketPda={displayMarket.decoded.publicKey}
+                marketName={displayMarket.decoded.name}
+                onNotify={(kind, text, sig) => setStatusNotice({ kind, text, sig })}
+              />
+            ) : (
+              <div className="glass-card rounded-2xl p-6 text-center font-mono text-xs text-slate-400">
+                Select a market from Binary Pools first.
+              </div>
+            )}
+            <div className="rounded-2xl border border-white/10 bg-black/30 p-3.5 font-mono text-[11px] leading-relaxed text-slate-300">
+              <strong className="text-white">Honest resolution boundary:</strong> the SHA-256 packet
+              anchors the market PDA, Solana slot, pool-implied YES %, and your deterministic
+              5-Pillar observation. Only the market authority/resolver can call{' '}
+              <code className="text-[#00F0FF]">resolveMarket</code> on Devnet. Sovereign never
+              auto-resolves with a fake oracle.
+            </div>
+          </div>
+          <div className="space-y-3 lg:col-span-5">
+            <div className="rounded-2xl border border-white/10 bg-black/30 p-3.5">
+              <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-bold text-slate-200">
+                <ShieldCheck className="h-3.5 w-3.5 text-[#14F195]" /> RESOLVER ACTION (Devnet)
+              </span>
+              {selectedMarket ? (
+                <>
+                  <p className="mt-1 font-mono text-[10px] text-slate-400">
+                    {selectedMarket.decoded.name} · {selectedMarket.decoded.resolved
+                      ? `already resolved ${selectedMarket.decoded.winningSide === 1 ? 'YES' : 'NO'}`
+                      : selectedMarket.decoded.isExpired
+                        ? 'expired — resolver may settle'
+                        : `${Math.floor(selectedMarket.decoded.remainingSecs / 60)}m until expiry`}
+                  </p>
+                  <div className="mt-2 grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={
+                        Boolean(txPending) ||
+                        selectedMarket.decoded.resolved ||
+                        !selectedMarket.decoded.isExpired
+                      }
+                      onClick={() => void handleResolveMarket('yes')}
+                      className="rounded-xl border border-[#14F195]/50 bg-[#14F195]/15 px-3 py-2 font-mono text-[11px] font-bold text-[#14F195] disabled:opacity-40"
+                    >
+                      Resolve YES
+                    </button>
+                    <button
+                      type="button"
+                      disabled={
+                        Boolean(txPending) ||
+                        selectedMarket.decoded.resolved ||
+                        !selectedMarket.decoded.isExpired
+                      }
+                      onClick={() => void handleResolveMarket('no')}
+                      className="rounded-xl border border-rose-400/50 bg-rose-500/15 px-3 py-2 font-mono text-[11px] font-bold text-rose-200 disabled:opacity-40"
+                    >
+                      Resolve NO
+                    </button>
+                  </div>
+                  <a
+                    href={solscanAccountUrl(selectedMarket.decoded.publicKey, 'devnet')}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="mt-2 inline-flex items-center gap-1 font-mono text-[10px] text-slate-400 hover:text-[#00F0FF]"
+                  >
+                    Inspect market PDA <ExternalLink className="h-3 w-3" />
+                  </a>
+                </>
+              ) : (
+                <p className="mt-1 font-mono text-[10px] text-slate-400">No market selected.</p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Main Grid: Markets List + Execution Ticket (Binary Pools view) */}
+      {arenaView === 'pools' && (
       <div className="grid gap-6 lg:grid-cols-12">
         {/* Left: Live On-Chain Markets */}
         <div className="space-y-3 lg:col-span-7">
@@ -858,7 +1583,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
                 <input
                   type="number"
                   min="0.1"
-                  step="0.5"
+                  step="any"
                   value={amountInput}
                   onChange={(e) => setAmountInput(e.target.value)}
                   className="w-full rounded-xl border border-white/15 bg-black/50 px-3.5 py-2.5 font-mono text-sm text-white focus:border-[#14F195]/60 focus:outline-none"
@@ -883,6 +1608,31 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
                   </div>
                 </div>
               )}
+
+              <div className="mt-3">
+                <MandateGuardPanel
+                  mandate={mandate}
+                  onChangeMandate={setMandate}
+                  decision={mandateDecision}
+                  exceptionApproved={exceptionApproved}
+                  onApproveException={() => setExceptionApproved(true)}
+                  onClearException={() => setExceptionApproved(false)}
+                />
+              </div>
+
+              <div className="mt-2 flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDirection(haircutSide === 'yes' ? 'yesToNo' : 'noToYes');
+                    setExceptionApproved(false);
+                  }}
+                  className="flex-1 rounded-xl border border-[#00F0FF]/45 bg-[#00F0FF]/10 px-3 py-2 font-mono text-[10px] font-bold text-[#00F0FF] hover:bg-[#00F0FF]/20"
+                  title="Exit a stale thesis through the 0%-fee YES↔NO curve instead of paying a second 2% USDC leg"
+                >
+                  0%-Fee Regime Flip ({haircutSide === 'yes' ? 'YES→NO' : 'NO→YES'})
+                </button>
+              </div>
 
               <button
                 type="button"
@@ -919,6 +1669,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
                   <input
                     type="number"
                     min="1"
+                    step="any"
                     value={lpDepositInput}
                     onChange={(e) => setLpDepositInput(e.target.value)}
                     className="w-28 rounded-xl border border-white/15 bg-black/50 px-3 py-2 font-mono text-xs text-white"
@@ -938,6 +1689,29 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
                   </p>
                 )}
               </div>
+            </div>
+          ) : displayMarket ? (
+            <div className="glass-card space-y-3 rounded-3xl p-5">
+              <div>
+                <span className="font-mono text-[10px] uppercase tracking-wider text-amber-300">
+                  Sandbox Preview · Live Ticket Offline
+                </span>
+                <h4 className="mt-0.5 font-display text-base font-bold text-white">
+                  Mandate Guard is armed
+                </h4>
+                <p className="mt-1 font-mono text-[10px] leading-relaxed text-slate-400">
+                  The standing key evaluates every order before signature. Connect to Devnet (or
+                  open the Vercel deployment) to load live pools and enable execution.
+                </p>
+              </div>
+              <MandateGuardPanel
+                mandate={mandate}
+                onChangeMandate={setMandate}
+                decision={mandateDecision}
+                exceptionApproved={exceptionApproved}
+                onApproveException={() => setExceptionApproved(true)}
+                onClearException={() => setExceptionApproved(false)}
+              />
             </div>
           ) : null}
 
@@ -967,6 +1741,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
           )}
         </div>
       </div>
+      )}
 
       {/* Permissionless Create pm-AMM Market Modal */}
       {createOpen && (
@@ -1006,28 +1781,34 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
                   <input
                     type="number"
                     min="0.1"
-                    step="0.5"
+                    max="720"
+                    step="any"
                     value={newHours}
                     onChange={(e) => setNewHours(e.target.value)}
                     className="w-full rounded-xl border border-white/15 bg-black/50 px-3 py-2 font-mono text-xs text-white"
                   />
+                  <span className="mt-1 block font-mono text-[9px] text-slate-500">
+                    Any decimal · 24 = 24h · 23.8 = 23h 48m (0.1h–720h)
+                  </span>
                 </div>
                 <div>
-                  <label className="mb-1 block font-mono text-[11px] text-slate-300">Seed YES %</label>
+                  <label className="mb-1 block font-mono text-[11px] text-slate-300">Initial YES %</label>
                   <input
                     type="number"
                     min="1"
                     max="99"
+                    step="1"
                     value={newInitPct}
                     onChange={(e) => setNewInitPct(Number(e.target.value))}
                     className="w-full rounded-xl border border-white/15 bg-black/50 px-3 py-2 font-mono text-xs text-white"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block font-mono text-[11px] text-slate-300">Seed mUSDC</label>
+                  <label className="mb-1 block font-mono text-[11px] text-slate-300">Initial mUSDC</label>
                   <input
                     type="number"
                     min="10"
+                    step="any"
                     value={newLiquidity}
                     onChange={(e) => setNewLiquidity(e.target.value)}
                     className="w-full rounded-xl border border-white/15 bg-black/50 px-3 py-2 font-mono text-xs text-white"
