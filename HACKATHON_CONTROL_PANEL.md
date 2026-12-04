@@ -284,6 +284,16 @@ The two-ways-to-connect rule, written down so it doesn't drift again: **(1) Wall
 | **D41** | A confirmed devnet trade must show its signature with a Solscan link | The success toast now carries the signature (`5Kd3…9xQp`) plus a **"Proof on Solscan"** button. `src/lib/explorer.ts` builds every explorer URL so devnet links always include `?cluster=devnet`. |
 | **D42** | Portfolio transaction history must prove a trade is real | `TradeRecordEntry` gained `signature` + `cluster`. On-chain pm-AMM fills now write a row tagged **`pm-AMM Devnet`** with a clickable signature; everything that never touched the chain is explicitly tagged **"paper · not on-chain"** — the two can no longer be confused. The right-rail trade record in the terminal shows the same tag. |
 
+
+### Round 10 — the devnet wallet is the trading wallet
+
+| # | Symptom | Cause | Fix |
+| --- | --- | --- | --- |
+| **D43** | "The devnet account only exists in Portfolio and is never used in the market" | `getOrCreateBurnerKeypair()` only read `localStorage` and **generated a fresh random key** if the chooser had never been opened — so the funded Hackathon wallet and the signing wallet were two different addresses | New `resolveTradingKeypair()` goes through the shared demo-wallet loader (server key first), and every on-chain path uses it: ticket, arena, deposit modal. The old key is copied to `sp-burner-legacy-v1` before being replaced, so a burner that still held mUSDC is never silently lost. |
+| **D44** | Swap failed with a generic RPC error → looked like the devnet wallet was ignored | No preflight; the old code only checked SOL and blindly tried the swap with 0 mUSDC | Preflight now reads **both SOL and mUSDC** before signing. 0 mUSDC → explicit error toast naming the wallet, telling you to claim from the faucet, and falling back to a clearly-labelled paper fill. |
+| **D45** | "How do we request mUSDC — the faucet blocks?" | The only source is the external pm-AMM faucet (`pm-amm-devnet.vercel.app/api/faucet`); the program has no mint instruction of its own | `GET /api/pm-amm/faucet` now reports whether Vercel can reach that upstream (reachable / status / latency / body). `POST` failures surface the upstream's own message instead of a generic failure. |
+| **D46** | No way to see or get mUSDC | — | Portfolio → **Fund this wallet** now shows **SOL + mUSDC** and a **Claim 1k mUSDC** button against the same address the ticket signs with; the deposit modal links to Solscan and the SOL faucet, and explains that SOL pays fees while mUSDC is the pool token. |
+
 **Answer on the prefilled wallet:** yes — but not hard-coded in the repo (public GitHub + it would be drained instantly).
 Design: the key lives in a Vercel **sensitive env var** (`DEMO_WALLET_SECRET_KEY`); `/api/demo/wallet` hands it to the client only so the
 one-tap "Hackathon Wallet" can sign locally. Devnet only, never mainnet funds.

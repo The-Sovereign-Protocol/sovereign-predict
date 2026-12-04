@@ -4,6 +4,7 @@ import { getAssociatedTokenAddressSync } from '@solana/spl-token';
 import bs58 from 'bs58';
 import { PmAmmClient } from '@pm-amm/sdk';
 import { PM_AMM_DEVNET_MUSDC_MINT, PM_AMM_PROGRAM_ID } from './pmAmmHelpers';
+import { loadDemoKeypair } from './demoWallet';
 
 const BURNER_STORAGE_KEY = 'tsp-pmamm-devnet-burner-v1';
 
@@ -34,6 +35,37 @@ export function getOrCreateBurnerKeypair(): Keypair {
     // ignore storage limits
   }
   return kp;
+}
+
+/**
+ * The keypair that actually signs devnet trades.
+ *
+ * `getOrCreateBurnerKeypair` only knows localStorage, so a browser that never
+ * opened the chooser invented a *different* random key here — the wallet shown
+ * in Portfolio (the prefilled Hackathon wallet) was not the wallet trading.
+ * This resolves through the shared demo-wallet loader instead, which prefers
+ * `DEMO_WALLET_SECRET_KEY` from the server and persists it for the sync calls.
+ */
+export async function resolveTradingKeypair(): Promise<Keypair> {
+  try {
+    const { keypair } = await loadDemoKeypair();
+    if (typeof window !== 'undefined') {
+      try {
+        const encoded = bs58.encode(keypair.secretKey);
+        // Never silently discard an older burner that may still hold mUSDC.
+        const previous = window.localStorage.getItem(BURNER_STORAGE_KEY);
+        if (previous && previous !== encoded) {
+          window.localStorage.setItem('sp-burner-legacy-v1', previous);
+        }
+        window.localStorage.setItem(BURNER_STORAGE_KEY, encoded);
+      } catch {
+        // storage blocked — the returned keypair is still correct for this call
+      }
+    }
+    return keypair;
+  } catch {
+    return getOrCreateBurnerKeypair();
+  }
 }
 
 export function resetBurnerKeypair(): Keypair {

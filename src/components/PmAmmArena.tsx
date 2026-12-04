@@ -46,8 +46,8 @@ import {
   createKeypairClient,
   ensureDevnetSol,
   fetchBurnerBalances,
-  getOrCreateBurnerKeypair,
   requestDevnetFaucet,
+  resolveTradingKeypair,
   resetBurnerKeypair,
 } from '@/lib/pmAmmBurner';
 import { estimatePoolEconomics } from '@/lib/opportunityScanner';
@@ -135,7 +135,15 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
   }, [prefillQuestion, newName]);
 
   useEffect(() => {
-    setBurner(getOrCreateBurnerKeypair());
+    let cancelled = false;
+    resolveTradingKeypair()
+      .then((kp) => {
+        if (!cancelled) setBurner(kp);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const devnetConn = useMemo(() => {

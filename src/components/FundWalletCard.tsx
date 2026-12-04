@@ -2,7 +2,37 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { useWallet } from '@solana/wallet-adapter-react';
+import { PublicKey } from '@solana/web3.js';
+import { getAssociatedTokenAddressSync } from '@solana/spl-token';
 import { Check, Copy, Droplets, ExternalLink, RefreshCw } from 'lucide-react';
+import { useToast } from './ToastProvider';
+
+/** Devnet mUSDC used by the $PREDICT pm-AMM pools. */
+const MUSDC_MINT = new PublicKey('3WQ8hCqTNwjrh8WzE2XyoZoUrd1miPcwWfMkmFPUMEWZ');
+
+async function rpc(method: string, params: unknown[]): Promise<unknown> {
+  const res = await fetch('/api/rpc?cluster=devnet', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+  });
+  if (!res.ok) return null;
+  const json = (await res.json()) as { result?: unknown };
+  return json.result ?? null;
+}
+
+async function fetchDevnetMusdc(address: string): Promise<number | null> {
+  try {
+    const ata = getAssociatedTokenAddressSync(MUSDC_MINT, new PublicKey(address)).toBase58();
+    const result = (await rpc('getTokenAccountBalance', [ata, { commitment: 'confirmed' }])) as
+      | { value?: { uiAmount?: number } }
+      | null;
+    if (!result?.value) return 0;
+    return typeof result.value.uiAmount === 'number' ? result.value.uiAmount : 0;
+  } catch {
+    return null;
+  }
+}
 
 async function fetchDevnetSol(address: string): Promise<number | null> {
   try {
@@ -42,7 +72,10 @@ export function FundWalletCard() {
   const [qr, setQr] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [sol, setSol] = useState<number | null>(null);
+  const [musdc, setMusdc] = useState<number | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [claiming, setClaiming] = useState(false);
+  const toast = useToast();
 
   const address = publicKey?.toBase58() ?? fallback;
 
@@ -90,14 +123,58 @@ export function FundWalletCard() {
   const refresh = useCallback(async () => {
     if (!address) return;
     setRefreshing(true);
-    const next = await fetchDevnetSol(address);
-    setSol(next);
+    const [nextSol, nextMusdc] = await Promise.all([
+      fetchDevnetSol(address),
+      fetchDevnetMusdc(address),
+    ]);
+    setSol(nextSol);
+    setMusdc(nextMusdc);
     setRefreshing(false);
   }, [address]);
+
+  const claimMusdc = useCallback(async () => {
+    if (!address) return;
+    setClaiming(true);
+    const pending = toast.pending('Requesting devnet mUSDC…', 'pm-AMM faucet');
+    try {
+      const res = await fetch('/api/pm-amm/faucet', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ wallet: address }),
+      });
+      const data = (await res.json()) as { ok?: boolean; amount?: number; error?: string };
+      if (data.ok) {
+        toast.settle(
+          pending,
+          'success',
+          `${data.amount ?? 1000} mUSDC credited`,
+          'Spendable in the pm-AMM ticket right away.'
+        );
+      } else {
+        toast.settle(
+          pending,
+          'error',
+          'mUSDC faucet refused',
+          (data.error ?? `HTTP ${res.status}`).slice(0, 110)
+        );
+      }
+      await refresh();
+    } catch (err) {
+      toast.settle(
+        pending,
+        'error',
+        'mUSDC faucet unreachable',
+        err instanceof Error ? err.message.slice(0, 110) : 'Network error'
+      );
+    } finally {
+      setClaiming(false);
+    }
+  }, [address, refresh, toast]);
 
   useEffect(() => {
     if (!address) return;
     setSol(null);
+    setMusdc(null);
     void refresh();
     const timer = setInterval(() => void refresh(), 45_000);
     return () => clearInterval(timer);
@@ -159,6 +236,13 @@ export function FundWalletCard() {
             </span>
           </div>
 
+          <div className="flex items-center justify-between rounded-xl border border-white/10 bg-black/30 px-2.5 py-1.5 font-mono text-[11px]">
+            <span className="text-slate-400">mUSDC</span>
+            <span className="font-bold text-white">
+              {musdc === null ? '—' : musdc.toLocaleString('en-US', { maximumFractionDigits: 2 })}
+            </span>
+          </div>
+
           <div className="flex flex-wrap gap-1.5">
             <button
               type="button"
@@ -185,6 +269,15 @@ export function FundWalletCard() {
               <Droplets className="h-3 w-3" /> Faucet
               <ExternalLink className="h-2.5 w-2.5 opacity-70" />
             </a>
+            <button
+              type="button"
+              onClick={() => void claimMusdc()}
+              disabled={claiming}
+              className="inline-flex items-center gap-1 rounded-lg border border-[#00F0FF]/40 bg-[#00F0FF]/10 px-2 py-1 font-mono text-[10px] font-bold text-[#00F0FF] active:scale-95 disabled:opacity-50"
+            >
+              <Droplets className={`h-3 w-3 ${claiming ? 'animate-pulse' : ''}`} />
+              {claiming ? 'Claiming…' : 'Claim 1k mUSDC'}
+            </button>
           </div>
         </div>
       </div>

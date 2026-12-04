@@ -10,6 +10,7 @@ import {
   ChevronDown,
   ChevronUp,
   Coins,
+  ExternalLink,
   Filter,
   Search,
   Shield,
@@ -76,8 +77,8 @@ import {
   createKeypairClient,
   ensureDevnetSol,
   fetchBurnerBalances,
-  getOrCreateBurnerKeypair,
   requestDevnetFaucet,
+  resolveTradingKeypair,
 } from '@/lib/pmAmmBurner';
 import { BinaryGuardConfig, DEFAULT_BINARY_GUARD, evaluateBinaryGuard, BINARY_GUARD_LABEL } from '@/lib/binaryGuard';
 import {
@@ -432,7 +433,7 @@ export function TradingTerminal() {
   // Load Devnet burner balances on mount
   const refreshBurner = useCallback(async () => {
     try {
-      const kp = getOrCreateBurnerKeypair();
+      const kp = await resolveTradingKeypair();
       setBurnerPubkey(kp.publicKey.toBase58());
       const conn = new Connection(`${window.location.origin}/api/rpc?cluster=devnet`, 'confirmed');
       const bals = await fetchBurnerBalances(conn, kp.publicKey);
@@ -1066,15 +1067,33 @@ export function TradingTerminal() {
         `${binarySide} · $${sizeUsd} · pm-AMM on-chain`
       );
       try {
-        const kp = getOrCreateBurnerKeypair();
+        const kp = await resolveTradingKeypair();
         const conn = new Connection(`${window.location.origin}/api/rpc?cluster=devnet`, 'confirmed');
+        const walletShort = `${kp.publicKey.toBase58().slice(0, 4)}…${kp.publicKey.toBase58().slice(-4)}`;
+
+        // Preflight: an on-chain swap needs BOTH gas (SOL) and the pool token
+        // (mUSDC). Without this check the failure surfaced as a generic RPC
+        // error and looked like the wallet was never used at all.
+        const preflight = await fetchBurnerBalances(conn, kp.publicKey).catch(() => null);
+
+        if (preflight && preflight.mUsdc <= 0) {
+          toast.settle(
+            pendingId,
+            'error',
+            `No mUSDC in ${walletShort}`,
+            'Claim devnet mUSDC from Deposit → Devnet Faucet, then retry. Filled on LMSR Instant instead (paper, not on-chain).'
+          );
+          executeLmsrBinaryOrder(sizeUsd);
+          setPmAmmTxLoading(false);
+          return;
+        }
 
         // Zero-dead-end gas: top up silently before signing.
-        if (burnerBalances.sol < 0.002) {
+        if ((preflight?.sol ?? burnerBalances.sol) < 0.002) {
           const funded = await ensureDevnetSol(conn, kp.publicKey);
           if (!funded.ok) {
             throw new Error(
-              `Devnet gas unavailable (${funded.error ?? 'airdrop blocked'}) — switched to LMSR Instant, no SOL needed.`
+              `No Devnet SOL for gas (${funded.error ?? 'airdrop blocked'}) — filled on LMSR Instant instead, off-chain.`
             );
           }
           await refreshBurner();
@@ -1481,14 +1500,22 @@ export function TradingTerminal() {
     setFaucetLoading(true);
     try {
       const data = await requestDevnetFaucet(burnerPubkey);
-      setOrderFeedback(
-        data.ok
-          ? `Devnet ${data.amount ?? 1000} mUSDC faucet credited!`
-          : data.error || 'Faucet queued — refresh balances shortly.'
-      );
+      if (data.ok) {
+        setOrderFeedback(`Devnet ${data.amount ?? 1000} mUSDC faucet credited!`);
+        toast.success(
+          `${data.amount ?? 1000} mUSDC received`,
+          `Credited to ${burnerPubkey.slice(0, 4)}…${burnerPubkey.slice(-4)} on devnet.`
+        );
+      } else {
+        const reason = data.error || 'Faucet refused the request.';
+        setOrderFeedback(reason);
+        toast.error('mUSDC faucet failed', reason.slice(0, 120));
+      }
       await refreshBurner();
-    } catch {
-      setOrderFeedback('Faucet request failed (sandbox offline).');
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : 'Faucet unreachable.';
+      setOrderFeedback(`Faucet request failed: ${reason}`);
+      toast.error('mUSDC faucet unreachable', reason.slice(0, 120));
     } finally {
       setFaucetLoading(false);
     }
@@ -2977,7 +3004,7 @@ export function TradingTerminal() {
 
             <div className="space-y-3 font-mono text-xs">
               <div className="rounded-xl border border-[#1E293B] bg-[#0F1520] p-3">
-                <div className="text-[10px] text-slate-400">Ephemeral Devnet Burner Wallet</div>
+                <div className="text-[10px] text-slate-400">Devnet trading wallet (signs every on-chain trade)</div>
                 <div className="mt-1 break-all text-[11px] text-cyan-300">
                   {burnerPubkey || 'Initializing…'}
                 </div>
@@ -2985,6 +3012,29 @@ export function TradingTerminal() {
                   <span>SOL: {burnerBalances.sol.toFixed(4)}</span>
                   <span className="text-emerald-400">mUSDC: {burnerBalances.mUsdc.toFixed(2)}</span>
                 </div>
+                <div className="mt-2 flex flex-wrap gap-2 text-[10px]">
+                  <a
+                    href={`https://faucet.solana.com/?address=${burnerPubkey}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-2 py-1 font-bold text-cyan-300"
+                  >
+                    Get SOL <ExternalLink className="h-2.5 w-2.5" />
+                  </a>
+                  <a
+                    href={`https://solscan.io/account/${burnerPubkey}?cluster=devnet`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded-lg border border-white/15 px-2 py-1 font-bold text-slate-300"
+                  >
+                    Solscan <ExternalLink className="h-2.5 w-2.5" />
+                  </a>
+                </div>
+                <p className="mt-2 text-[10px] leading-snug text-slate-400">
+                  SOL pays the network fee. mUSDC is the pool token — it only comes from the pm-AMM
+                  faucet below (or from a wallet that already holds it). Both must be above zero
+                  before an on-chain swap can run.
+                </p>
               </div>
 
               <button
