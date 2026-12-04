@@ -1,5 +1,7 @@
 'use client';
 
+import { FundWalletCard } from './FundWalletCard';
+
 import { useState } from 'react';
 import {
   Activity,
@@ -236,6 +238,11 @@ export function PortfolioDashboard({
           </div>
         </div>
 
+      </div>
+
+      <FundWalletCard />
+
+      <div className="glass-card rounded-2xl p-4">
         <div className="mt-3 grid grid-cols-2 gap-2 lg:grid-cols-4">
           <Kpi
             label="Equity"

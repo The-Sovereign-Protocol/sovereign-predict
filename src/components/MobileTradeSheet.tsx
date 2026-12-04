@@ -56,8 +56,8 @@ export function MobileTradeSheet({ open, onClose, title = 'Trade ticket', childr
         onClick={onClose}
         aria-hidden="true"
       />
-      <div className="sp-sheet absolute inset-x-0 bottom-0 max-h-[92vh] overflow-y-auto overscroll-contain rounded-t-3xl border-t border-[#00F0FF]/25 bg-[#0B0A16] shadow-[0_-20px_60px_rgba(0,0,0,0.7)]">
-        <div className="sticky top-0 z-10 flex items-center justify-between gap-2 rounded-t-3xl border-b border-white/10 bg-[#0B0A16]/95 px-4 py-2.5 backdrop-blur">
+      <div className="sp-sheet absolute inset-0 h-[100dvh] overflow-y-auto overscroll-contain border-0 bg-[#0B0A16] pb-[max(1rem,env(safe-area-inset-bottom))] shadow-none">
+        <div className="sticky top-0 z-10 flex items-center justify-between gap-2 pt-[max(0.5rem,env(safe-area-inset-top))] border-b border-white/10 bg-[#0B0A16]/95 px-4 pb-2.5 backdrop-blur">
           <div className="flex min-w-0 items-center gap-2">
             <span className="h-1.5 w-8 shrink-0 rounded-full bg-white/25" aria-hidden="true" />
             <span className="truncate font-mono text-[11px] font-bold uppercase tracking-wider text-slate-200">

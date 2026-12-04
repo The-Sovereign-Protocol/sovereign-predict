@@ -265,6 +265,17 @@ Round 6 root cause of the whole wallet saga: a wallet-adapter-only integration i
 
 The two-ways-to-connect rule, written down so it doesn't drift again: **(1) WalletConnect** = wallet authentication, sign, return to the app — works from any browser; **(2) injected provider** = only inside that wallet's own browser. There is no third "open the wallet as a browser" path.
 
+
+### Round 8 — judge wallet, funding QR, trade feedback
+
+| # | Ask | Result |
+| --- | --- | --- |
+| **D36** | Use `GwqqhwGbLfJSZkaYdGhLtqWKaYEfqs6BFQZrGLmP5qW3` as the Hackathon Wallet | The supplied recovery phrase derives that address at **`m/44'/501'/1'/0'`** (account index 1, not Phantom's default 0). Keypair derived offline; `DEMO_WALLET_SECRET_KEY` (Sensitive) + `DEMO_WALLET_PUBLIC_KEY` set on Vercel. The secret never enters the repo. |
+| **D37** | Fund it easily | Portfolio now opens with a **Fund this wallet** card: QR (`solana:<address>`), full address, copy, live **Devnet SOL** balance (45 s refresh) and a faucet link. Works for the prefilled wallet *and* any connected wallet. |
+| **D38** | Execution must feel responsive | New `ToastProvider` — every trade click now answers: `Signing Devnet swap…` → *confirmed* / *failed* / *fell back to LMSR*, plus an immediate error toast when the size exceeds balance. Prevents double-tap duplicate positions. |
+| **D39** | Balance next to the button | The ticket now shows **Available balance** directly above the execute CTA, turning red with "Insufficient balance" when the amount exceeds it. |
+| **D40** | Sheet floated centre; desktop scrolled up on execute | Trade sheet is now a **full-height panel** starting at the top (`100dvh`, safe-area padding) instead of a centred/bottom card. Desktop `openTicketSheet()` only scrolls when the rail is genuinely off-screen, so executing no longer yanks the page upward. |
+
 **Answer on the prefilled wallet:** yes — but not hard-coded in the repo (public GitHub + it would be drained instantly).
 Design: the key lives in a Vercel **sensitive env var** (`DEMO_WALLET_SECRET_KEY`); `/api/demo/wallet` hands it to the client only so the
 one-tap "Hackathon Wallet" can sign locally. Devnet only, never mainnet funds.

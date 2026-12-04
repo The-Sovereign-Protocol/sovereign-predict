@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { getTermLabel } from '@/config/terms';
+import { useToast } from './ToastProvider';
 import {
   AttentionMarket,
   BinaryMarket,
@@ -271,6 +272,7 @@ export function TradingTerminal() {
   const [leftTab, setLeftTab] = useState<LeftFeedTab>('pump');
   const [shieldedMode, setShieldedMode] = useState(true);
   const [soundEnabled, setSoundEnabled] = useState(true);
+  const toast = useToast();
   const [balanceUsd, setBalanceUsd] = useState(2500);
   const [showDepositModal, setShowDepositModal] = useState(false);
 
@@ -371,7 +373,17 @@ export function TradingTerminal() {
   const openTicketSheet = useCallback(() => {
     if (typeof window !== 'undefined' && window.matchMedia('(min-width: 1024px)').matches) {
       setSheetOpen(false);
-      document.getElementById('sp-ticket-rail')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      const rail = document.getElementById('sp-ticket-rail');
+      if (rail) {
+        // Only chase the rail when it is actually off-screen. It sits high in
+        // the desktop layout, so scrolling unconditionally yanked the page
+        // upwards on every execution click.
+        const { top } = rail.getBoundingClientRect();
+        const alreadyVisible = top >= 0 && top < window.innerHeight * 0.55;
+        if (!alreadyVisible) {
+          rail.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      }
       return;
     }
     setSheetOpen(true);
@@ -844,6 +856,7 @@ export function TradingTerminal() {
     const sizeUsd = sizeOverride ?? amountUsd;
     if (sizeUsd <= 0 || sizeUsd > balanceUsd) {
       setOrderFeedback('Invalid USDC amount or insufficient Available Balance.');
+      toast.error('Order not sent', `$${sizeUsd} is above your $${balanceUsd.toFixed(2)} balance.`);
       return;
     }
 
@@ -928,6 +941,10 @@ export function TradingTerminal() {
       `Opened ${leverage}x ${perpDirection} $${activeAttentionMarket.ticker} ($${sizeUsd} USDC)${
         shieldedMode ? ' · Ephemeral Shielded Route' : ''
       }`
+    );
+    toast.success(
+      `${perpDirection} $${activeAttentionMarket.ticker} opened`,
+      `${leverage}x · $${sizeUsd} paper · guard ${exitPlan.enabled ? 'armed' : 'off'}`
     );
   };
 
@@ -1026,18 +1043,27 @@ export function TradingTerminal() {
           : ''
       }`
     );
+    toast.success(
+      `${binarySide} filled`,
+      `${sol.shares.toFixed(1)} shares @ ${(sol.avgPrice * 100).toFixed(1)}¢ · $${sizeUsd} paper`
+    );
   };
 
   const handlePlaceBinaryOrder = async (sizeOverride?: number) => {
     const sizeUsd = sizeOverride ?? amountUsd;
     if (sizeUsd <= 0 || sizeUsd > balanceUsd) {
       setOrderFeedback('Enter a valid USDC amount within Available Balance.');
+      toast.error('Order not sent', `$${sizeUsd} is above your $${balanceUsd.toFixed(2)} balance.`);
       return;
     }
 
     if (binaryEngine === 'pm_amm') {
       setPmAmmTxLoading(true);
       setOrderFeedback('Building $PREDICT pm-AMM Devnet transaction…');
+      const pendingId = toast.pending(
+        'Signing Devnet swap…',
+        `${binarySide} · $${sizeUsd} · pm-AMM on-chain`
+      );
       try {
         const kp = getOrCreateBurnerKeypair();
         const conn = new Connection(`${window.location.origin}/api/rpc?cluster=devnet`, 'confirmed');
@@ -1081,6 +1107,12 @@ export function TradingTerminal() {
         setOrderFeedback(
           `pm-AMM Devnet swap confirmed on ${selectedPool?.name ?? activePool.publicKey.toBase58().slice(0, 8)}: ${String(sig).slice(0, 12)}…`
         );
+        toast.settle(
+          pendingId,
+          'success',
+          'Trade confirmed on Devnet',
+          `${binarySide} · $${sizeUsd} · ${String(sig).slice(0, 12)}…`
+        );
         setQuickStartMark(3);
         await refreshBurner();
       } catch (err) {
@@ -1090,8 +1122,15 @@ export function TradingTerminal() {
           setBinaryEngine('lmsr');
           executeLmsrBinaryOrder(sizeUsd);
           setOrderFeedback(`${msg} Executed the same ${binarySide} order on LMSR Instant instead.`);
+          toast.settle(
+            pendingId,
+            'info',
+            'Fell back to LMSR Instant',
+            `${msg.slice(0, 90)} — same ${binarySide} order filled off-chain.`
+          );
         } else {
           setOrderFeedback(msg);
+          toast.settle(pendingId, 'error', 'Trade failed', msg.slice(0, 110));
         }
       } finally {
         setPmAmmTxLoading(false);

@@ -11,6 +11,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Wallet,
   Zap,
 } from 'lucide-react';
 import { TermTheme } from '@/config/terms';
@@ -578,6 +579,32 @@ export function OrderTicketCard({
           </span>
         </div>
       )}
+
+      {/* Balance sits next to the button that spends it — the single number
+          people check before committing. */}
+      {(() => {
+        const over = amountUsd > balanceUsd;
+        return (
+          <div
+            className={`mb-2 flex items-center justify-between gap-2 rounded-xl border px-3 py-2 font-mono text-[11px] ${
+              over
+                ? 'border-rose-400/45 bg-rose-500/10 text-rose-200'
+                : 'border-white/10 bg-black/30 text-slate-300'
+            }`}
+          >
+            <span className="flex items-center gap-1.5">
+              <Wallet className="h-3.5 w-3.5" />
+              {over ? 'Insufficient balance' : 'Available balance'}
+            </span>
+            <span className="flex items-baseline gap-1.5">
+              <strong className="text-[13px] font-extrabold text-white">
+                ${balanceUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </strong>
+              <span className="text-[9px] uppercase tracking-wide text-slate-500">paper</span>
+            </span>
+          </div>
+        );
+      })()}
 
       <button
         type="button"
