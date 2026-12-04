@@ -288,6 +288,8 @@ The two-ways-to-connect rule, written down so it doesn't drift again: **(1) Wall
 | **D77** | Create-market screen showed a sentence and no hash — "we can say this is fake" | `client.send.createMarket()` blocks ~30 s waiting for confirmation **before returning**. On a slow confirm it threw, so the app never learned the market id, the PDA or even the hash — and printed prose instead. | Deploy is now **built and sent by the app** (CU.HEAVY + `initializeMarket` + collateral ATA + `depositLiquidity`), so `marketId` is randomU48'd and the PDA derived **before** signing. The signature, `tx …`, `market #N` and `PDA …` appear in the toast, the receipt strip, the popup and the portfolio row the moment the cluster accepts it; confirmation is a background step. |
 | **D78** | Receipt strip showed only a label | The strip rendered `label` + a small icon, never the signature text | Rows now print `tx <full signature>` and `PDA <…> · ID #N` in monospace, selectable. |
 
+| **D79** | "The judge asks where is the market I just created?" — it was live but buried at position ~7000 of 7,207 markets | The list sorted by pool TVL, and the refresh only ran *after* the 30 s confirmation wait, so a brand-new 25 mUSDC pool was both last and late | Active markets now sort **newest deployment first** (`startTs` desc), the chain is re-read **immediately after the send** (not after confirmation), the fresh card carries a **NEW** badge + "newest deployment" and a **yours** badge, and a **Yours (N)** filter lists only markets your wallet created. |
+
 ### Round 18 — two defects, verified before shipping
 
 | # | Defect | Why it happened | Verified fix |

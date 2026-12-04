@@ -109,7 +109,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
   const [markets, setMarkets] = useState<LoadedMarket[]>([]);
   const [loadingMarkets, setLoadingMarkets] = useState(true);
   const [selectedPda, setSelectedPda] = useState<string>('');
-  const [marketFilter, setMarketFilter] = useState<'active' | 'all'>('active');
+  const [marketFilter, setMarketFilter] = useState<'active' | 'all' | 'mine'>('active');
   const [searchQuery, setSearchQuery] = useState('');
 
   // Trade & LP state
@@ -355,6 +355,11 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
             const aActive = !a.decoded.resolved && !a.decoded.isExpired ? 1 : 0;
             const bActive = !b.decoded.resolved && !b.decoded.isExpired ? 1 : 0;
             if (aActive !== bActive) return bActive - aActive;
+            // Newest deployment first, so a market created a second ago is the
+            // first card on screen instead of being buried under 7,000 others.
+            if (b.decoded.startTs !== a.decoded.startTs) {
+              return b.decoded.startTs - a.decoded.startTs;
+            }
             return b.decoded.poolValueUsdc - a.decoded.poolValueUsdc;
           });
 
@@ -393,12 +398,15 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       if (marketFilter === 'active' && (m.decoded.resolved || m.decoded.isExpired)) {
         return false;
       }
+      if (marketFilter === 'mine') {
+        if (!activePubkey || m.decoded.authority !== activePubkey.toBase58()) return false;
+      }
       if (q && !m.decoded.name.toLowerCase().includes(q) && !m.decoded.publicKey.toLowerCase().includes(q)) {
         return false;
       }
       return true;
     });
-  }, [markets, marketFilter, searchQuery]);
+  }, [activePubkey, markets, marketFilter, searchQuery]);
 
   const selectedMarket = useMemo(() => {
     return (
@@ -1045,6 +1053,10 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
         res.marketPda
       );
       setTxPending(null);
+      // Pull the chain back IMMEDIATELY — before confirming — so the market a
+      // judge just watched you deploy is the first card on screen, not 30 s
+      // later after a confirmation timer.
+      await Promise.all([refreshMarkets(true), refreshBalances()]);
       const settled = await confirmSignatureOutcome(devnetConn, res.signature, {
         timeoutMs: 30_000,
         pollMs: 500,
@@ -1402,6 +1414,17 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
               >
                 All ({markets.length})
               </button>
+              <button
+                type="button"
+                onClick={() => setMarketFilter('mine')}
+                className={`rounded-lg px-3 py-1.5 font-mono text-xs ${
+                  marketFilter === 'mine'
+                    ? 'bg-[#14F195]/20 text-[#14F195] border border-[#14F195]/40'
+                    : 'bg-white/5 text-slate-400 border border-white/10'
+                }`}
+              >
+                Yours ({activePubkey ? markets.filter((m) => m.decoded.authority === activePubkey.toBase58()).length : 0})
+              </button>
             </div>
             <input
               type="text"
@@ -1424,10 +1447,12 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
             </div>
           ) : (
             <div className="space-y-3 max-h-[640px] overflow-y-auto pr-1">
-              {visibleMarkets.slice(0, 24).map(({ decoded }) => {
+              {visibleMarkets.slice(0, 24).map(({ decoded }, cardIndex) => {
                 const isSel = selectedMarket?.decoded.publicKey === decoded.publicKey;
                 const yesPct = (decoded.yesPrice * 100).toFixed(1);
                 const noPct = (decoded.noPrice * 100).toFixed(1);
+                const isFresh = Math.floor(Date.now() / 1000) - decoded.startTs < 900;
+                const isMine = !!activePubkey && decoded.authority === activePubkey.toBase58();
 
                 return (
                   <div
@@ -1459,6 +1484,19 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
                         <span className="font-mono text-[10px] text-slate-400">
                           ID #{decoded.marketId}
                         </span>
+                        {isFresh && (
+                          <span className="rounded bg-[#14F195]/20 px-1.5 py-0.5 font-mono text-[9px] font-bold text-[#14F195]">
+                            NEW
+                          </span>
+                        )}
+                        {isMine && (
+                          <span className="rounded bg-[#00F0FF]/15 px-1.5 py-0.5 font-mono text-[9px] font-bold text-[#00F0FF]">
+                            yours
+                          </span>
+                        )}
+                        {cardIndex === 0 && isFresh && (
+                          <span className="font-mono text-[9px] text-slate-500">newest deployment</span>
+                        )}
                       </div>
                       <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-[9px] text-slate-500">
                         <span className="truncate">PDA {decoded.publicKey}</span>
