@@ -8,7 +8,7 @@ import {
   getAssociatedTokenAddressSync,
 } from '@solana/spl-token';
 import bs58 from 'bs58';
-import { ArrowUpRight, Check, Copy, Download, KeyRound, Loader2, RefreshCw, Send, Wallet } from 'lucide-react';
+import { ArrowUpRight, Check, Copy, KeyRound, Loader2, RefreshCw, Send, Wallet } from 'lucide-react';
 import { resolveTradingSigner } from '@/lib/pmAmmBurner';
 import { solscanAccount, solscanTx } from '@/lib/explorer';
 import { confirmSignatureOutcome } from '@/lib/txStatus';
@@ -37,6 +37,7 @@ export function DevnetWalletPanel() {
   const [assets, setAssets] = useState<Asset[]>([]);
   const [loading, setLoading] = useState(false);
   const [revealSecret, setRevealSecret] = useState(false);
+  const [revealAcknowledged, setRevealAcknowledged] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
 
   const [sendMint, setSendMint] = useState<string>('SOL');
@@ -256,6 +257,12 @@ export function DevnetWalletPanel() {
         </div>
       )}
 
+      <p className="mt-2 rounded-lg border border-amber-400/25 bg-amber-400/[0.07] px-2 py-1.5 text-[10px] leading-snug text-amber-200/90">
+        This is a shared devnet demo wallet: the key ships to the browser so judges can trade with
+        zero setup, which means anyone with this page open can sign for it. Devnet only — never send
+        mainnet SOL or real assets here.
+      </p>
+
       {/* Current assets */}
       <p className="mt-3 font-mono text-[10px] uppercase tracking-wider text-slate-500">
         Current assets
@@ -338,7 +345,20 @@ export function DevnetWalletPanel() {
           </p>
           <button
             type="button"
-            onClick={() => setRevealSecret((v) => !v)}
+            onClick={() => {
+              if (revealSecret) {
+                setRevealSecret(false);
+                return;
+              }
+              if (!revealAcknowledged) {
+                toast.info(
+                  'Confirm first',
+                  'Tick the box below: this key can move the devnet funds and anyone using this site can sign with it.'
+                );
+                return;
+              }
+              setRevealSecret(true);
+            }}
             className="rounded-lg border border-amber-400/40 px-2 py-1 font-mono text-[10px] font-bold text-amber-200 active:scale-95"
           >
             {revealSecret ? 'Hide' : 'Reveal'}
@@ -357,13 +377,7 @@ export function DevnetWalletPanel() {
               >
                 {copied === 'secret' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />} Copy
               </button>
-              <a
-                href={`data:text/plain,${encodeURIComponent(secretB58 ?? '')}`}
-                download="devnet-wallet-secret.txt"
-                className="inline-flex items-center gap-1 rounded-lg border border-white/15 px-2 py-1 font-mono text-[10px] text-slate-300"
-              >
-                <Download className="h-3 w-3" /> Save
-              </a>
+
             </div>
             <p className="mt-1.5 text-[10px] leading-snug text-amber-200/80">
               This wallet is a raw 64-byte keypair, not a seed phrase — there is no recovery-word
@@ -372,10 +386,23 @@ export function DevnetWalletPanel() {
             </p>
           </>
         ) : (
-          <p className="mt-1 text-[10px] leading-snug text-amber-200/80">
-            Base58 private key for {solBalance.toFixed(3)} SOL of devnet funds. Reveal only on your
-            own device.
-          </p>
+          <>
+            <label className="mt-2 flex items-start gap-2 font-mono text-[10px] leading-snug text-amber-200/90">
+              <input
+                type="checkbox"
+                checked={revealAcknowledged}
+                onChange={(e) => setRevealAcknowledged(e.target.checked)}
+                className="mt-0.5 h-3 w-3 shrink-0 accent-amber-400"
+              />
+              <span>
+                I understand this key can move the {solBalance.toFixed(3)} SOL and any mUSDC in this
+                wallet, and that it is a public devnet demo key.
+              </span>
+            </label>
+            <p className="mt-1 text-[10px] leading-snug text-amber-200/70">
+              Never funded on mainnet. There is no seed phrase — this is a raw keypair.
+            </p>
+          </>
         )}
       </div>
     </div>

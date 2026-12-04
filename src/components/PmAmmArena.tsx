@@ -6,6 +6,7 @@ import { ComputeBudgetProgram, Connection, Keypair, PublicKey, Transaction, Vers
 import { createAssociatedTokenAccountInstruction, getAssociatedTokenAddressSync } from '@solana/spl-token';
 import { AnchorProvider } from '@anchor-lang/core';
 import {
+  CU,
   MarketAccount,
   PmAmmClient,
   SwapDirection,
@@ -618,7 +619,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       if (outcome === 'success') {
         pushReceipt(`${signatureLabel} · landed after a slow confirm`, sig);
         pushStatus({ kind: 'ok', text: `${signatureLabel} — landed on-chain. The app's confirmation timer gave up; the transaction did not.`, sig });
-        await Promise.all([refreshMarkets(true), refreshBalances(), refreshSelectedPosition()]);
+        await Promise.all([refreshBalances(), refreshSelectedPosition()]);
         return 'landed';
       }
       if (outcome === 'unknown') {
@@ -666,21 +667,65 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
     setTxPending('Signing swap…');
     pushStatus(null);
     try {
-      // Use the SDK's send path: it prepends the compute-budget limit and any
-      // missing token-account creates. Hand-rolling the transaction skipped
-      // both and made every swap fail with "Program failed to complete".
-      const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      setTxPending('Submitting to Solana…');
-      const sig = await client.send.swap(
-        selectedMarket.publicKey,
+      // Build it ourselves so the signature is shown the moment the cluster
+      // accepts it — but with the pieces the program actually requires: the
+      // 1.4M compute budget (`CU.HEAVY`) and the collateral token account.
+      const signerPubkey = signerMode === 'adapter' ? wallet.publicKey : burner?.publicKey;
+      if (!signerPubkey) throw new Error('No signer available — reconnect the wallet.');
+
+      const readClient = PmAmmClient.readOnly(devnetConn, PM_AMM_PROGRAM_ID, PM_AMM_DEVNET_MUSDC_MINT);
+      const swapIx = await readClient.ix.swap({
+        signer: signerPubkey,
+        market: selectedMarket.publicKey,
         direction,
-        quotePreview.rawIn,
-        quotePreview.minOut
+        amountIn: quotePreview.rawIn,
+        minOutput: quotePreview.minOut,
+        creatorAuthority: new PublicKey(selectedMarket.decoded.authority),
+      });
+
+      const preIxs = [];
+      const collateralAta = getAssociatedTokenAddressSync(PM_AMM_DEVNET_MUSDC_MINT, signerPubkey);
+      if (!(await devnetConn.getAccountInfo(collateralAta))) {
+        preIxs.push(
+          createAssociatedTokenAccountInstruction(
+            signerPubkey,
+            collateralAta,
+            signerPubkey,
+            PM_AMM_DEVNET_MUSDC_MINT
+          )
+        );
+      }
+
+      const tx = new Transaction().add(
+        ComputeBudgetProgram.setComputeUnitLimit({ units: CU.HEAVY }),
+        ...preIxs,
+        swapIx
       );
-      const elapsedMs = Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - started);
-      setLastTiming({ sentMs: elapsedMs, confirmedMs: null });
-      const sentMs = elapsedMs;
-      const confirmedMs = elapsedMs;
+      tx.feePayer = signerPubkey;
+      tx.recentBlockhash = (await devnetConn.getLatestBlockhash('confirmed')).blockhash;
+
+      if (signerMode === 'adapter') {
+        if (!wallet.signTransaction) throw new Error('Wallet cannot sign transactions.');
+        await wallet.signTransaction(tx);
+      } else {
+        if (!burner) throw new Error('Local signer not ready yet.');
+        tx.sign(burner);
+      }
+
+      setTxPending('Submitting to Solana…');
+      const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const sig = await devnetConn.sendRawTransaction(tx.serialize(), { maxRetries: 3 });
+      const sentMs = Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - started);
+      setLastTiming({ sentMs, confirmedMs: null });
+      pushStatus({ kind: 'ok', text: `Signature returned in ${(sentMs / 1000).toFixed(2)}s — confirming…`, sig: String(sig) });
+
+      const confirmStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const settled = await confirmSignatureOutcome(devnetConn, String(sig), { timeoutMs: 30_000, pollMs: 400 });
+      const confirmedMs = Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - confirmStart);
+      setLastTiming({ sentMs, confirmedMs: settled.outcome === 'success' ? confirmedMs : null });
+      if (settled.outcome === 'failed') {
+        throw new Error(`Rejected on-chain: ${settled.error ?? 'transaction failed'}`);
+      }
 
       const done = describeSwap(direction, Number(amountInput), quotePreview.outHuman, selectedMarket.decoded.name);
       pushStatus({ kind: 'ok', text: `${done.title} — confirmed in ${(confirmedMs / 1000).toFixed(2)}s.`, sig: String(sig) });
@@ -695,12 +740,12 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
             : direction === 'usdcToNo'
               ? `Your NO balance: ${(userPos.no + quotePreview.outHuman).toFixed(2)} NO`
               : null,
-          `Completed in ${(sentMs / 1000).toFixed(2)}s`,
+          `Signature returned in ${(sentMs / 1000).toFixed(2)}s · confirmed in ${(confirmedMs / 1000).toFixed(2)}s`,
         ]
           .filter(Boolean)
           .join('\n')
       );
-      await Promise.all([refreshMarkets(true), refreshBalances(), refreshSelectedPosition()]);
+      await Promise.all([refreshBalances(), refreshSelectedPosition()]);
     } catch (err) {
       const outcome = await settleTxFailure(
         err,
@@ -750,7 +795,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       }
 
       const tx = new Transaction().add(
-        ComputeBudgetProgram.setComputeUnitLimit({ units: 400_000 }),
+        ComputeBudgetProgram.setComputeUnitLimit({ units: CU.HEAVY }),
         ...ataIxs,
         swapIx
       );
@@ -837,7 +882,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
         String(sig),
         `Pool YES price ${(selectedMarket.decoded.yesPrice * 100).toFixed(2)}%`
       );
-      await Promise.all([refreshMarkets(true), refreshBalances(), refreshSelectedPosition()]);
+      await Promise.all([refreshBalances(), refreshSelectedPosition()]);
     } catch (err) {
       await settleTxFailure(err, `LP deposit of ${amt} mUSDC`);
     } finally {

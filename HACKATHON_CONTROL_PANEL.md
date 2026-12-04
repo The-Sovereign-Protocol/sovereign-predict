@@ -285,6 +285,14 @@ The two-ways-to-connect rule, written down so it doesn't drift again: **(1) Wall
 | **D42** | Portfolio transaction history must prove a trade is real | `TradeRecordEntry` gained `signature` + `cluster`. On-chain pm-AMM fills now write a row tagged **`pm-AMM Devnet`** with a clickable signature; everything that never touched the chain is explicitly tagged **"paper · not on-chain"** — the two can no longer be confused. The right-rail trade record in the terminal shows the same tag. |
 
 
+### Round 17 — the compute-budget answer
+
+| # | Evidence | Root cause | Fix |
+| --- | --- | --- | --- |
+| **D70** | `Program GV1FMG… consumed 399850 of 399850 compute units … exceeded CUs meter` | The pm-AMM swap needs **more than 400k CU**. The SDK ships `CU.DEFAULT = 400_000` and `CU.HEAVY = 1_400_000`, and every swap path uses **HEAVY**. My smoke test used 400k, and my earlier hand-built transaction sent *no* limit at all (200k default) — hence "Program failed to complete" and the ceiling hit at 399,850. | Swap and smoke test both use `CU.HEAVY` (1.4M). The test now reports real compute usage instead of hugging the ceiling. |
+| **D71** | A sell felt like 34 s | After every trade the app re-ran `fetchAllMarkets()` (a 6,900-account scan), and the transaction waited on a confirm poll before returning | Post-trade refresh now touches only balances + the selected pool. The swap sends with `sendRawTransaction` and returns the **signature immediately** (receipt + status), confirming in the background. |
+| **D72** | "Anyone with that link can download the private key" | The Wallet panel had a one-click **Save** button and an unguarded Reveal | Download removed. Reveal requires ticking *"I understand this key can move the funds"*. A standing warning explains that the demo key ships to the browser by design so judges need no setup, and that it is devnet-only. |
+
 ### Round 16 — the honest count
 
 | # | Ask | Delivered |
