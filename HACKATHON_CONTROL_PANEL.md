@@ -148,7 +148,35 @@
 
 ---
 
-## 6. Changed / new files
+## 6. Live deployment record ✅
+
+| Item | Value |
+| --- | --- |
+| **Public URL** | **https://sovereign-predict-iota.vercel.app** (phone + desktop, no login) |
+| Project | `sovereign-predict` · `prj_XllPr2kzR72edqfV8CUFhNmiR1pR` · team `fariztigers-projects` |
+| Git link | `fariztiger/sovereign-predict`, production branch `main`, **`createDeployments: disabled`** |
+| Deployed revision | branch `arena/7a34e4bc-sovereign-predict` @ `95de1f9` (production target) |
+| Builds | `dpl_2bhThXX…` 117 s → READY · rebuild with env `dpl_2vYN87…` 69 s → READY |
+| Env vars | `NEXT_PUBLIC_SITE_URL=https://sovereign-predict-iota.vercel.app` (production/preview/dev) |
+| Protection | none — anonymous GET works (SSO is bypassed for the production alias) |
+
+**Verified from outside the sandbox (real network):**
+
+| Check | Result |
+| --- | --- |
+| `GET /` | 200 — radar renders 3 ranked setups (arb #1 net +$106.93, arb #2 +$50.75, +EV LP $0.37), 12 screener tokens |
+| `GET /glossary` | 200 — full plain-English term list, anchors resolve |
+| `GET /api/actions/pm-amm` | 200 — **live Devnet market**: "Gold > $3,650 on Dec 14" 48.2 % YES, pool TVL ≈ $1,560.57 mUSDC, 4 transaction actions |
+| `GET /api/actions/pm-amm?nocache=1` | icon + links resolve to the production domain |
+| Devnet RPC from Vercel | **works** (the sandbox-hosted copy could not reach Devnet — that limitation is gone) |
+
+> **Deploy discipline:** pushes never trigger a build (`vercel.json` + project setting). Ship with `vercel --prod`.
+> Because production was bootstrapped from the feature branch, merging the branch PR into `main` keeps the dashboard's
+> "Deploy from main" behaviour honest. Auto-deploy stays off either way.
+
+---
+
+## 7. Changed / new files
 
 **New libraries:** `riskCopilot.ts`, `opportunityScanner.ts`, `binaryGuard.ts`, `pmAmmStore.ts`, `portfolioTypes.ts`
 **New UI:** `OrderTicketCard`, `PortfolioDashboard`, `OpportunityRadar`, `QuickStartGuide`, `MobileTradeSheet`, `MobileBottomNav`, `PayoffBar`, `PmAmmPaperDesk`
