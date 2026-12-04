@@ -285,6 +285,9 @@ The two-ways-to-connect rule, written down so it doesn't drift again: **(1) Wall
 | **D42** | Portfolio transaction history must prove a trade is real | `TradeRecordEntry` gained `signature` + `cluster`. On-chain pm-AMM fills now write a row tagged **`pm-AMM Devnet`** with a clickable signature; everything that never touched the chain is explicitly tagged **"paper · not on-chain"** — the two can no longer be confused. The right-rail trade record in the terminal shows the same tag. |
 
 
+| **D77** | Create-market screen showed a sentence and no hash — "we can say this is fake" | `client.send.createMarket()` blocks ~30 s waiting for confirmation **before returning**. On a slow confirm it threw, so the app never learned the market id, the PDA or even the hash — and printed prose instead. | Deploy is now **built and sent by the app** (CU.HEAVY + `initializeMarket` + collateral ATA + `depositLiquidity`), so `marketId` is randomU48'd and the PDA derived **before** signing. The signature, `tx …`, `market #N` and `PDA …` appear in the toast, the receipt strip, the popup and the portfolio row the moment the cluster accepts it; confirmation is a background step. |
+| **D78** | Receipt strip showed only a label | The strip rendered `label` + a small icon, never the signature text | Rows now print `tx <full signature>` and `PDA <…> · ID #N` in monospace, selectable. |
+
 ### Round 18 — two defects, verified before shipping
 
 | # | Defect | Why it happened | Verified fix |

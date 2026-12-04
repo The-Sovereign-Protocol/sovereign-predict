@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useWallet } from '@solana/wallet-adapter-react';
 import { ComputeBudgetProgram, Connection, Keypair, PublicKey, Transaction, VersionedTransaction } from '@solana/web3.js';
-import { createAssociatedTokenAccountInstruction, getAssociatedTokenAddressSync } from '@solana/spl-token';
+import { createAssociatedTokenAccountInstruction, getAssociatedTokenAddressSync, getMint } from '@solana/spl-token';
 import { AnchorProvider } from '@anchor-lang/core';
 import {
   CU,
@@ -11,6 +11,7 @@ import {
   PmAmmClient,
   SwapDirection,
   mapAnchorError,
+  randomU48,
   solscanAccountUrl,
   solscanTxUrl,
 } from '@pm-amm/sdk';
@@ -75,6 +76,8 @@ interface TxReceipt {
   sig: string;
   ts: string;
   simulated?: boolean;
+  marketPda?: string;
+  marketId?: number;
 }
 
 interface UserMarketBalances {
@@ -530,7 +533,14 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
     }
   ) => {
     setReceipts((prev) => [
-      { id: `${sig}-${Date.now()}`, label, sig, ts: new Date().toLocaleTimeString() },
+      {
+        id: `${sig}-${Date.now()}`,
+        label,
+        sig,
+        ts: new Date().toLocaleTimeString(),
+        marketPda: meta.marketPda,
+        marketId: meta.marketId,
+      },
       ...prev.slice(0, 9),
     ]);
     appendPmAmmLedger({
@@ -956,12 +966,64 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
     setTxPending('Deploying permissionless pm-AMM market…');
     pushStatus(null);
     try {
-      const res = await client.send.createMarket({
-        name: cleanName,
-        durationSecs,
-        initialPriceBps,
-        depositUsdc,
-      });
+      // Build the deploy ourselves instead of using `send.createMarket`: the SDK
+      // waits ~30s for confirmation before returning, so a slow confirm used to
+      // mean NO id, NO pda and NO hash on screen — the exact "this is fake"
+      // screen. Here the tx is signed, sent, and every identifier is known
+      // before the confirmation timer even starts.
+      const signerPubkey = signerMode === 'adapter' ? wallet.publicKey : burner?.publicKey;
+      if (!signerPubkey) throw new Error('No signer available — reconnect the wallet.');
+      const readClient = PmAmmClient.readOnly(devnetConn, PM_AMM_PROGRAM_ID, PM_AMM_DEVNET_MUSDC_MINT);
+      const marketId = randomU48();
+      const marketPda = readClient.marketPda(marketId);
+      const endTs = Math.floor(Date.now() / 1e3) + durationSecs;
+      const deployIxs = [ComputeBudgetProgram.setComputeUnitLimit({ units: CU.HEAVY })];
+      deployIxs.push(
+        await readClient.ix.initializeMarket({
+          authority: signerPubkey,
+          marketId,
+          endTs,
+          name: cleanName,
+          initialPriceBps,
+          collateralMint: PM_AMM_DEVNET_MUSDC_MINT,
+        })
+      );
+      if (depositUsdc > 0) {
+        const mintInfo = await getMint(devnetConn, PM_AMM_DEVNET_MUSDC_MINT);
+        const rawDeposit = Math.round(depositUsdc * 10 ** mintInfo.decimals);
+        const collateralAta = getAssociatedTokenAddressSync(PM_AMM_DEVNET_MUSDC_MINT, signerPubkey);
+        if (!(await devnetConn.getAccountInfo(collateralAta))) {
+          deployIxs.push(
+            createAssociatedTokenAccountInstruction(
+              signerPubkey,
+              collateralAta,
+              signerPubkey,
+              PM_AMM_DEVNET_MUSDC_MINT
+            )
+          );
+        }
+        deployIxs.push(
+          await readClient.ix.depositLiquidity({
+            signer: signerPubkey,
+            market: marketPda,
+            amount: rawDeposit,
+            collateralMint: PM_AMM_DEVNET_MUSDC_MINT,
+          })
+        );
+      }
+      const deployTx = new Transaction().add(...deployIxs);
+      deployTx.feePayer = signerPubkey;
+      deployTx.recentBlockhash = (await devnetConn.getLatestBlockhash('confirmed')).blockhash;
+      if (signerMode === 'adapter') {
+        if (!wallet.signTransaction) throw new Error('Wallet cannot sign transactions.');
+        await wallet.signTransaction(deployTx);
+      } else {
+        if (!burner) throw new Error('Local signer not ready yet.');
+        deployTx.sign(burner);
+      }
+      setTxPending('Submitting the market deploy…');
+      const signature = await devnetConn.sendRawTransaction(deployTx.serialize(), { maxRetries: 3 });
+      const res = { marketId, marketPda: marketPda.toBase58(), signature: String(signature) };
       pushReceipt(`Created market #${res.marketId} · ${cleanName}`, res.signature, {
         kind: 'create',
         marketName: cleanName,
@@ -970,7 +1032,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       });
       pushStatus({
         kind: 'ok',
-        text: `Market #${res.marketId} "${cleanName}" is live on devnet at ${res.marketPda}. Anyone can open it from the market list; you earn 1% of every mUSDC swap as creator.`,
+        text: `Deploy signed · tx ${res.signature} · market #${res.marketId} · PDA ${res.marketPda}. Confirming on devnet…`,
         sig: res.signature,
       });
       setSelectedPda(res.marketPda);
@@ -982,18 +1044,37 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
         `Market account ${res.marketPda}`,
         res.marketPda
       );
+      setTxPending(null);
+      const settled = await confirmSignatureOutcome(devnetConn, res.signature, {
+        timeoutMs: 30_000,
+        pollMs: 500,
+      });
+      if (settled.outcome === 'success') {
+        pushStatus({
+          kind: 'ok',
+          text: `Market #${res.marketId} "${cleanName}" confirmed. tx ${res.signature} · PDA ${res.marketPda}. It is now tradable by anyone from the market list.`,
+          sig: res.signature,
+        });
+      } else {
+        pushStatus({
+          kind: 'ok',
+          text: `Deploy sent · tx ${res.signature} · market #${res.marketId} · PDA ${res.marketPda}. The cluster has not confirmed within 30s — the hash and PDA above are real, check Solscan.`,
+          sig: res.signature,
+        });
+      }
       await Promise.all([refreshMarkets(true), refreshBalances()]);
     } catch (err) {
       const outcome = await settleTxFailure(err, `Creating "${cleanName}"`);
       if (outcome !== 'failed') {
         setCreateOpen(false);
         await refreshMarkets(true);
+        const failedSig = extractSignatureFromError(err);
         setTradeResult({
           kind: 'info',
-          title: `"${cleanName}" is being written to devnet`,
+          title: `Deploy of "${cleanName}" left the app before confirmation`,
           message:
-            'The deploy transactions reached the cluster; only the client-side confirmation gave up. The market list was just refreshed. If it is not in Open Markets yet, press Sync Chain — and do not deploy the same question twice.',
-          detail: extractSignatureFromError(err) ?? 'No signature returned',
+            'The transaction was sent but the app lost the reply. Do not deploy the same question twice — press Sync Chain and look for it first.',
+          detail: failedSig ? `tx ${failedSig}` : 'The cluster returned no signature, so nothing was sent.',
           actions: [
             { label: 'Sync chain now', onClick: () => void refreshMarkets(true), tone: 'primary' },
             { label: 'Close', tone: 'ghost' },
@@ -1757,11 +1838,24 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
                     key={r.id}
                     className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-black/35 px-3 py-2 font-mono text-[11px] text-slate-200"
                   >
-                    <span className="min-w-0 truncate">
-                      {r.label}
-                      {r.simulated && (
-                        <span className="ml-1.5 rounded bg-white/10 px-1 py-0.5 text-[8px] uppercase text-slate-300">
-                          paper
+                    <span className="min-w-0">
+                      <span className="block truncate">
+                        {r.label}
+                        {r.simulated && (
+                          <span className="ml-1.5 rounded bg-white/10 px-1 py-0.5 text-[8px] uppercase text-slate-300">
+                            paper
+                          </span>
+                        )}
+                      </span>
+                      {!r.simulated && (
+                        <span className="block select-all truncate text-[9px] text-[#14F195]/80">
+                          tx {r.sig}
+                        </span>
+                      )}
+                      {r.marketPda && (
+                        <span className="block select-all truncate text-[9px] text-slate-500">
+                          PDA {r.marketPda}
+                          {typeof r.marketId === 'number' ? ` · ID #${r.marketId}` : ''}
                         </span>
                       )}
                     </span>
