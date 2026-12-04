@@ -1,6 +1,9 @@
 import type { NextConfig } from 'next';
 
 const nextConfig: NextConfig = {
+  // Allows the sandbox HTTPS preview host (https://<port>-<sandbox>.e2b.app)
+  // to load the dev server's HMR/RSC assets, so you can test on a phone.
+  allowedDevOrigins: ['*.e2b.app'],
   images: {
     unoptimized: true,
   },
