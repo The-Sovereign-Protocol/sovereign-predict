@@ -1110,18 +1110,24 @@ export function TradingTerminal() {
         }
 
         const client = createKeypairClient(conn, kp);
-        const pools = await client.fetchAllMarkets(PM_AMM_MARKET_DATA_SIZE);
-        if (pools.length === 0) {
-          throw new Error('No live Devnet pm-AMM pools returned — switched to LMSR Instant.');
-        }
         // Bind to the pool the user selected in the arena (never blindly markets[0]).
         const selectedPool = resolvePmAmmPool();
-        const activePool =
-          (selectedPool
-            ? pools.find((p) => p.publicKey.toBase58() === selectedPool.publicKey)
-            : undefined) ??
-          pools.find((m) => !m.account.resolved) ??
-          pools[0];
+
+        // Only reach for the full getProgramAccounts scan when we truly have no
+        // pool picked — on a devnet with thousands of pools that scan alone can
+        // cost 10+ seconds, which is not what "Solana speed" should look like.
+        let activePool: { publicKey: import('@solana/web3.js').PublicKey; account: import('@pm-amm/sdk').MarketAccount } | undefined;
+        if (selectedPool) {
+          const fetched = await client.fetchMarket(new (await import('@solana/web3.js')).PublicKey(selectedPool.publicKey));
+          if (fetched) activePool = { publicKey: new (await import('@solana/web3.js')).PublicKey(selectedPool.publicKey), account: fetched };
+        }
+        if (!activePool) {
+          const pools = await client.fetchAllMarkets(PM_AMM_MARKET_DATA_SIZE);
+          if (pools.length === 0) {
+            throw new Error('No live Devnet pm-AMM pools returned — switched to LMSR Instant.');
+          }
+          activePool = pools.find((m) => !m.account.resolved) ?? pools[0];
+        }
 
         const usdcRaw = Math.round(sizeUsd * 1_000_000);
         const direction = binarySide === 'YES' ? 'usdcToYes' : 'usdcToNo';

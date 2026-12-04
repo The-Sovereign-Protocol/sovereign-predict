@@ -285,6 +285,15 @@ The two-ways-to-connect rule, written down so it doesn't drift again: **(1) Wall
 | **D42** | Portfolio transaction history must prove a trade is real | `TradeRecordEntry` gained `signature` + `cluster`. On-chain pm-AMM fills now write a row tagged **`pm-AMM Devnet`** with a clickable signature; everything that never touched the chain is explicitly tagged **"paper · not on-chain"** — the two can no longer be confused. The right-rail trade record in the terminal shows the same tag. |
 
 
+### Round 14 — Solana speed, not app speed
+
+| # | Symptom | Cause | Fix |
+| --- | --- | --- | --- |
+| **D59** | "10–20 s to submit — feels like the satoshi era" | Every swap ran `fetchAllMarkets()` (**getProgramAccounts across 6,814 pools**) before signing, proxied every RPC through a Vercel function, then waited on a confirmation poll before showing anything | Swap now builds one instruction against the **selected pool only** (`fetchMarket`), sends with `sendRawTransaction`, and **shows the signature the moment it is accepted**. The 12 s pool re-scan is now 45 s. |
+| **D60** | "How do I prove frictionless?" | No timing was visible | A **Last swap: submitted in 0.42s · confirmed in 1.31s** line sits under the balance strip, and the receipt repeats the split. That is the demo: the chain is fast, the app was the slow part. |
+| **D61** | Buttons sat on a dead label for 10 s+ | No progress feedback | Waiting buttons now count elapsed seconds (*"Deploying permissionless pm-AMM market… 12s"*), so a long multi-transaction flow is visibly alive. |
+| **D62** | Market creation looked like a total failure | Creation is 5+ transactions (YES/NO mints, metadata, market init, seed liquidity) — it is inherently slower than a swap | Same reconciliation and receipt as every other action, plus the elapsed timer. Demo advice: create the market before the pitch, then show a swap for the speed proof. |
+
 ### Round 13 — "I don't know what I'm doing"
 
 | # | Complaint | Answer in the product |

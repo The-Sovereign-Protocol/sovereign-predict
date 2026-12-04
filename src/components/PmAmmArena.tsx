@@ -125,6 +125,8 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
   const [signerSource, setSignerSource] = useState<'server-key' | 'local-key' | 'fresh' | null>(null);
   const [alert, setAlert] = useState<AlertSpec | null>(null);
   const [tradeResult, setTradeResult] = useState<AlertSpec | null>(null);
+  const [lastTiming, setLastTiming] = useState<{ sentMs: number; confirmedMs: number | null } | null>(null);
+  const [pendingSecs, setPendingSecs] = useState(0);
 
   const fmt = (n: number) => n.toLocaleString('en-US', { maximumFractionDigits: 2 });
 
@@ -259,6 +261,18 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
     };
   }, []);
 
+  useEffect(() => {
+    if (!txPending) {
+      setPendingSecs(0);
+      return;
+    }
+    const started = Date.now();
+    const id = window.setInterval(() => {
+      setPendingSecs(Math.floor((Date.now() - started) / 1000));
+    }, 500);
+    return () => window.clearInterval(id);
+  }, [txPending]);
+
   const devnetConn = useMemo(() => {
     const endpoint =
       typeof window !== 'undefined'
@@ -306,7 +320,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
     async (force = false) => {
       if (typeof document !== 'undefined' && document.hidden && !force) return;
       const now = Date.now();
-      if (!force && now - lastFetchRef.current < 12_000) return;
+      if (!force && now - lastFetchRef.current < 45_000) return;
       lastFetchRef.current = now;
 
       setLoadingMarkets(true);
@@ -638,23 +652,60 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       }
     }
 
-    setTxPending('Swapping on $PREDICT pm-AMM…');
+    setTxPending('Signing swap…');
     pushStatus(null);
     try {
-      const sig = await client.send.swap(
-        selectedMarket.publicKey,
+      // Fast path: build the swap ourselves so the signature can be shown the
+      // moment it is accepted, instead of after a 30 s confirmation poll.
+      const signerPubkey = signerMode === 'adapter' ? wallet.publicKey : burner?.publicKey;
+      if (!signerPubkey) throw new Error('No signer available — reconnect the wallet.');
+
+      const readClient = PmAmmClient.readOnly(devnetConn, PM_AMM_PROGRAM_ID, PM_AMM_DEVNET_MUSDC_MINT);
+      const swapIx = await readClient.ix.swap({
+        signer: signerPubkey,
+        market: selectedMarket.publicKey,
         direction,
-        quotePreview.rawIn,
-        quotePreview.minOut
-      );
+        amountIn: quotePreview.rawIn,
+        minOutput: quotePreview.minOut,
+        // Passing the creator skips an extra market fetch inside the builder.
+        creatorAuthority: new PublicKey(selectedMarket.decoded.authority),
+      });
+
+      const { blockhash } = await devnetConn.getLatestBlockhash('confirmed');
+      const tx = new Transaction().add(swapIx);
+      tx.feePayer = signerPubkey;
+      tx.recentBlockhash = blockhash;
+
+      if (signerMode === 'adapter') {
+        if (!wallet.signTransaction) throw new Error('Wallet cannot sign transactions.');
+        await wallet.signTransaction(tx);
+      } else {
+        if (!burner) throw new Error('Local signer not ready yet.');
+        tx.sign(burner);
+      }
+
+      setTxPending('Submitting to Solana…');
+      const sendStarted = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const sig = await devnetConn.sendRawTransaction(tx.serialize(), { maxRetries: 3 });
+      const sentMs = Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - sendStarted);
+      setTxPending('Confirming…');
+
+      pushStatus({ kind: 'ok', text: `Submitted in ${(sentMs / 1000).toFixed(2)}s — confirming…`, sig: String(sig) });
+
+      const confirmStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const settled = await confirmSignatureOutcome(devnetConn, String(sig), { timeoutMs: 30_000, pollMs: 400 });
+      const confirmedMs = Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - confirmStart);
+      setLastTiming({ sentMs, confirmedMs: settled.outcome === 'success' ? confirmedMs : null });
+      if (settled.outcome === 'failed') {
+        throw new Error(`Rejected on-chain: ${settled.error ?? 'transaction failed'}`);
+      }
       const done = describeSwap(direction, Number(amountInput), quotePreview.outHuman, selectedMarket.decoded.name);
-      pushReceipt(done.label, sig);
-      pushStatus({ kind: 'ok', text: `${done.title} — confirmed on devnet.`, sig });
+      pushStatus({ kind: 'ok', text: `${done.title} — confirmed in ${(confirmedMs / 1000).toFixed(2)}s.`, sig: String(sig) });
       showReceipt(
         done.title,
         done.body,
         String(sig),
-        `Fee ${quotePreview.feeHuman.toFixed(4)} mUSDC · YES price after swap ${(quotePreview.priceAfter * 100).toFixed(2)}%`
+        `Fee ${quotePreview.feeHuman.toFixed(4)} mUSDC · YES price after swap ${(quotePreview.priceAfter * 100).toFixed(2)}%\nSubmitted in ${(sentMs / 1000).toFixed(2)}s · confirmed in ${(confirmedMs / 1000).toFixed(2)}s`
       );
       await Promise.all([refreshMarkets(true), refreshBalances(), refreshSelectedPosition()]);
     } catch (err) {
@@ -1306,6 +1357,14 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
                     </a>
                   )}
                 </div>
+                {lastTiming && (
+                  <p className="mt-1 font-mono text-[9px] text-slate-500">
+                    Last swap: submitted in {(lastTiming.sentMs / 1000).toFixed(2)}s
+                    {lastTiming.confirmedMs !== null
+                      ? ` · confirmed in ${(lastTiming.confirmedMs / 1000).toFixed(2)}s`
+                      : ' · confirmation pending'}
+                  </p>
+                )}
               </div>
 
               {/* Direction Picker */}
@@ -1391,7 +1450,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
                 className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#14F195] to-[#00F0FF] px-4 py-3 font-display text-sm font-bold text-[#070512] transition hover:brightness-110 disabled:opacity-45"
               >
                 <Zap className="h-4 w-4" />
-                {txPending || activeDirMeta.label}
+                {txPending ? `${txPending}${pendingSecs > 0 ? ` ${pendingSecs}s` : ''}` : activeDirMeta.label}
               </button>
 
               {selectedMarket.decoded.resolved && (
@@ -1713,7 +1772,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
                 disabled={Boolean(txPending)}
                 className="mt-2 w-full rounded-xl bg-gradient-to-r from-[#14F195] to-[#00F0FF] px-4 py-3 font-display text-sm font-bold text-[#070512]"
               >
-                {txPending || 'Deploy Market on Solana Devnet'}
+                {txPending ? `${txPending}${pendingSecs > 0 ? ` ${pendingSecs}s` : ''}` : 'Deploy Market on Solana Devnet'}
               </button>
             </form>
           </div>
