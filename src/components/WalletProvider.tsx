@@ -64,7 +64,10 @@ export function SolanaWalletProvider({ children }: { children: React.ReactNode }
   return (
     <ClusterContext.Provider value={clusterCtx}>
       <ConnectionProvider endpoint={endpoint}>
-        <WalletProvider wallets={wallets} autoConnect={false}>
+        {/* autoConnect is what actually connects a wallet after `select()`:
+            wallet-adapter only fires its connect effect when this is truthy.
+            It also reconnects the last used wallet (incl. Hackathon) on reload. */}
+        <WalletProvider wallets={wallets} autoConnect>
           <WalletModalProvider>{children}</WalletModalProvider>
         </WalletProvider>
       </ConnectionProvider>
