@@ -285,6 +285,15 @@ The two-ways-to-connect rule, written down so it doesn't drift again: **(1) Wall
 | **D42** | Portfolio transaction history must prove a trade is real | `TradeRecordEntry` gained `signature` + `cluster`. On-chain pm-AMM fills now write a row tagged **`pm-AMM Devnet`** with a clickable signature; everything that never touched the chain is explicitly tagged **"paper · not on-chain"** — the two can no longer be confused. The right-rail trade record in the terminal shows the same tag. |
 
 
+### Round 12 — "it succeeded but the app said it failed"
+
+| # | Finding | Fix |
+| --- | --- | --- |
+| **D51** | Solscan showed `3FzDizue…` **SUCCESS** (signer `Gwqq…`, 50 SPL tokens moved) while the app showed *"Transaction was not confirmed in 30.00 seconds"* and recorded nothing | A client-side confirm timeout is not a failure. `extractSignatureFromError()` pulls the signature out of web3.js's timeout message, `confirmSignatureOutcome()` polls `getSignatureStatuses` for up to 45 s, and the swap then settles as **landed** (receipt + Solscan link) or **submitted, unconfirmed** (still recorded) or **rejected on-chain**. Applied to the arena swap and the terminal pm-AMM ticket. |
+| **D52** | The popup was titled *"Not enough SOL to pay the devnet fee"* for an RPC timeout | The classifier tested `/SOL/i`, which matched the word **"Solana"** in the explorer hint. Now `isGasIssue()` requires real gas phrasing (`airdrop`, `insufficient lamports`, `no devnet sol`, …) and `isMusdcIssue()` handles the token case. |
+| **D53** | No way to send, receive or inspect the burner | New `DevnetWalletPanel` in Portfolio: current-asset list (SOL + every SPL token held, mUSDC labelled), **Send** SOL/mUSDC to any address (locally signed, ATA created on demand), address copy + Solscan, and **Backup key** — reveal/copy/download the base58 private key. |
+| **D54** | "Is the burner a keypair or a recovery phrase?" | A keypair. Random wallets are raw 64-byte ed25519 keys, so no mnemonic exists to write down — the panel says so and hands you the base58 key to import into Phantom. |
+
 ### Round 11 — one wallet, one mode, one popup
 
 | # | Ask | What changed |

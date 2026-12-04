@@ -1,6 +1,7 @@
 'use client';
 
 import { FundWalletCard } from './FundWalletCard';
+import { DevnetWalletPanel } from './DevnetWalletPanel';
 
 import { useState } from 'react';
 import {
@@ -242,6 +243,7 @@ export function PortfolioDashboard({
       </div>
 
       <FundWalletCard />
+      <DevnetWalletPanel />
 
       <div className="glass-card rounded-2xl p-4">
         <div className="mt-3 grid grid-cols-2 gap-2 lg:grid-cols-4">

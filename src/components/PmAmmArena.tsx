@@ -54,6 +54,7 @@ import { estimatePoolEconomics } from '@/lib/opportunityScanner';
 import { PmAmmPaperDesk } from './PmAmmPaperDesk';
 import { TradeModeBadge, deriveTradeMode, HACKATHON_WALLET } from './TradeModeBadge';
 import { AlertDialog, type AlertSpec } from './AlertDialog';
+import { confirmSignatureOutcome, extractSignatureFromError, isGasIssue, isMusdcIssue } from '@/lib/txStatus';
 import {
   appendPmAmmLedger,
   publishPmAmmPools,
@@ -131,9 +132,9 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       applyStatus(next);
       if (next && next.kind === 'err') {
         const text = next.text;
-        const title = /airdrop|SOL|gas|fee/i.test(text)
+        const title = isGasIssue(text)
           ? 'Not enough SOL to pay the devnet fee'
-          : /mUSDC|token/i.test(text)
+          : isMusdcIssue(text)
             ? 'No mUSDC in this wallet'
             : 'That trade did not go through';
         setAlert({
@@ -507,7 +508,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       if (!funded.ok) {
         pushStatus({
           kind: 'err',
-          text: `Devnet gas top-up unavailable (${funded.error ?? 'airdrop rate-limited'}). Turn on Paper mode to finish this swap instantly — no SOL required.`,
+          text: `Devnet gas top-up unavailable (${funded.error ?? 'airdrop rate-limited'}). Fund the wallet with SOL, or turn Paper mode on to finish this swap instantly.`,
         });
         return;
       }
@@ -526,6 +527,36 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       pushStatus({ kind: 'ok', text: `On-chain swap confirmed on ${selectedMarket.decoded.name}!`, sig });
       await Promise.all([refreshMarkets(true), refreshBalances(), refreshSelectedPosition()]);
     } catch (err) {
+      // The swap may have landed even though the client-side confirm timed out.
+      const stuckSig = extractSignatureFromError(err);
+      if (stuckSig) {
+        setTxPending('Checking the chain for that signature…');
+        const { outcome, error } = await confirmSignatureOutcome(devnetConn, stuckSig);
+        if (outcome === 'success') {
+          pushReceipt(`${direction} (${amountInput})`, stuckSig);
+          pushStatus({
+            kind: 'ok',
+            text: 'Landed on-chain — the swap went through, only the client-side confirmation timed out.',
+            sig: stuckSig,
+          });
+          await Promise.all([refreshMarkets(true), refreshBalances(), refreshSelectedPosition()]);
+          setTxPending(null);
+          return;
+        }
+        if (outcome === 'unknown') {
+          pushReceipt(`${direction} (${amountInput}) · unconfirmed`, stuckSig);
+          pushStatus({
+            kind: 'ok',
+            text: 'Submitted to devnet but not yet confirmed. The signature is saved — check it on Solscan before retrying.',
+            sig: stuckSig,
+          });
+          setTxPending(null);
+          return;
+        }
+        pushStatus({ kind: 'err', text: `Rejected on-chain: ${error ?? formatSdkError(err)}`, sig: stuckSig });
+        setTxPending(null);
+        return;
+      }
       pushStatus({ kind: 'err', text: formatSdkError(err) });
     } finally {
       setTxPending(null);

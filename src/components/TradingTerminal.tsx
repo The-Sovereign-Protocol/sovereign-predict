@@ -21,6 +21,7 @@ import {
 import { getTermLabel } from '@/config/terms';
 import { useToast } from './ToastProvider';
 import { AlertDialog, type AlertSpec } from './AlertDialog';
+import { confirmSignatureOutcome, extractSignatureFromError, isGasIssue, isMusdcIssue } from '@/lib/txStatus';
 import {
   AttentionMarket,
   BinaryMarket,
@@ -1179,12 +1180,59 @@ export function TradingTerminal() {
             `${msg.slice(0, 90)} — same ${binarySide} order filled off-chain.`
           );
         } else {
+          // A timed-out confirmation usually means the swap landed anyway.
+          const stuckSig = extractSignatureFromError(err);
+          if (stuckSig) {
+            const verifyConn = new Connection(`${window.location.origin}/api/rpc?cluster=devnet`, 'confirmed');
+            const { outcome, error } = await confirmSignatureOutcome(verifyConn, stuckSig);
+            if (outcome === 'success') {
+              setOrderFeedback(`pm-AMM swap confirmed (late): ${stuckSig.slice(0, 12)}…`);
+              setTradeRecord((prev) => [
+                {
+                  id: `tr-${Date.now()}`,
+                  timestamp: new Date().toLocaleTimeString([], {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit',
+                  }),
+                  engine: 'pm-AMM Devnet',
+                  asset: 'pm-AMM pool',
+                  action: `BUY ${binarySide}`,
+                  amountUsd: sizeUsd,
+                  fillLabel: 'on-chain (late confirm)',
+                  pnlUsd: 0,
+                  signature: stuckSig,
+                  cluster: 'devnet' as const,
+                },
+                ...prev,
+              ]);
+              toast.settle(pendingId, 'success', 'Filled on-chain', 'The client confirm timed out, but the swap is confirmed on devnet.', {
+                href: solscanTx(stuckSig),
+                label: 'Proof on Solscan',
+              });
+              return;
+            }
+            if (outcome === 'unknown') {
+              setOrderFeedback(`pm-AMM swap submitted, unconfirmed: ${stuckSig.slice(0, 12)}…`);
+              toast.settle(pendingId, 'info', 'Submitted, not yet confirmed', 'Signature saved — verify on Solscan before retrying.', {
+                href: solscanTx(stuckSig),
+                label: 'Check Solscan',
+              });
+              return;
+            }
+            void error;
+          }
+
           setOrderFeedback(msg);
           toast.settle(pendingId, 'error', 'Trade failed', msg.slice(0, 110));
-          const gasBlocked = /SOL|gas|airdrop/i.test(msg);
+          const gasBlocked = isGasIssue(msg);
           setTradeAlert({
             kind: 'error',
-            title: gasBlocked ? 'Not enough SOL to pay the devnet fee' : 'That trade did not go through',
+            title: gasBlocked
+              ? 'Not enough SOL to pay the devnet fee'
+              : isMusdcIssue(msg)
+                ? 'No mUSDC in this wallet'
+                : 'That trade did not go through',
             message: gasBlocked
               ? 'Devnet fees are paid in SOL, and the RPC airdrop is closed. Top up the wallet, or turn Paper mode on to finish instantly without gas.'
               : 'The on-chain swap was rejected. The order fell back to a paper fill so nothing is lost.',
