@@ -34,6 +34,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { SOVEREIGN_PREDICT_URL } from '@/lib/constants';
+import { demoWalletLocked, unlockDemoWallet } from '@/lib/demoWallet';
 import {
   DecodedMarketState,
   PM_AMM_DEVNET_MUSDC_MINT,
@@ -110,6 +111,11 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
   const [loadingMarkets, setLoadingMarkets] = useState(true);
   const [selectedPda, setSelectedPda] = useState<string>('');
   const [marketFilter, setMarketFilter] = useState<'active' | 'all' | 'mine'>('active');
+  const [marketSort, setMarketSort] = useState<'newest' | 'volume'>('newest');
+  const [unlockOpen, setUnlockOpen] = useState(false);
+  const [unlockPw, setUnlockPw] = useState('');
+  const [unlockBusy, setUnlockBusy] = useState(false);
+  const [unlockErr, setUnlockErr] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
 
   // Trade & LP state
@@ -394,7 +400,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
 
   const visibleMarkets = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return markets.filter((m) => {
+    const filtered = markets.filter((m) => {
       if (marketFilter === 'active' && (m.decoded.resolved || m.decoded.isExpired)) {
         return false;
       }
@@ -406,7 +412,19 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       }
       return true;
     });
-  }, [activePubkey, markets, marketFilter, searchQuery]);
+    // Sort at render time: whatever path filled `markets`, an open market beat
+    // an expired one, and the chosen order is applied last so it always wins.
+    return [...filtered].sort((a, b) => {
+      const aActive = !a.decoded.resolved && !a.decoded.isExpired ? 1 : 0;
+      const bActive = !b.decoded.resolved && !b.decoded.isExpired ? 1 : 0;
+      if (aActive !== bActive) return bActive - aActive;
+      if (marketSort === 'volume') return b.decoded.poolValueUsdc - a.decoded.poolValueUsdc;
+      const aTs = Number.isFinite(a.decoded.startTs) ? a.decoded.startTs : 0;
+      const bTs = Number.isFinite(b.decoded.startTs) ? b.decoded.startTs : 0;
+      if (bTs !== aTs) return bTs - aTs;
+      return b.decoded.poolValueUsdc - a.decoded.poolValueUsdc;
+    });
+  }, [activePubkey, marketFilter, marketSort, markets, searchQuery]);
 
   const selectedMarket = useMemo(() => {
     return (
@@ -745,17 +763,26 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       tx.feePayer = signerPubkey;
       tx.recentBlockhash = (await devnetConn.getLatestBlockhash('confirmed')).blockhash;
 
+      // The adapter RETURNS the signed transaction — it does not sign in place.
+      // Ignoring that return value sent an unsigned tx and Phantom answered
+      // "Signature verification failed. Missing signature for public key [you]".
+      let txToSend = tx;
       if (signerMode === 'adapter') {
         if (!wallet.signTransaction) throw new Error('Wallet cannot sign transactions.');
-        await wallet.signTransaction(tx);
+        txToSend = await wallet.signTransaction(tx);
       } else {
         if (!burner) throw new Error('Local signer not ready yet.');
         tx.sign(burner);
       }
+      if (!txToSend.signatures.some((s) => s.publicKey.equals(signerPubkey) && s.signature)) {
+        throw new Error(
+          'Your wallet did not add a signature to this transaction. Reopen the wallet, approve the prompt, and try again — nothing was sent.'
+        );
+      }
 
       setTxPending('Submitting to Solana…');
       const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      const sig = await devnetConn.sendRawTransaction(tx.serialize(), { maxRetries: 3 });
+      const sig = await devnetConn.sendRawTransaction(txToSend.serialize(), { maxRetries: 3 });
       const sentMs = Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - started);
       setLastTiming({ sentMs, confirmedMs: null });
       pushStatus({ kind: 'ok', text: `Signature returned in ${(sentMs / 1000).toFixed(2)}s — confirming…`, sig: String(sig) });
@@ -1022,15 +1049,21 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       const deployTx = new Transaction().add(...deployIxs);
       deployTx.feePayer = signerPubkey;
       deployTx.recentBlockhash = (await devnetConn.getLatestBlockhash('confirmed')).blockhash;
+      let deployToSend = deployTx;
       if (signerMode === 'adapter') {
         if (!wallet.signTransaction) throw new Error('Wallet cannot sign transactions.');
-        await wallet.signTransaction(deployTx);
+        deployToSend = await wallet.signTransaction(deployTx);
       } else {
         if (!burner) throw new Error('Local signer not ready yet.');
         deployTx.sign(burner);
       }
+      if (!deployToSend.signatures.some((s) => s.publicKey.equals(signerPubkey) && s.signature)) {
+        throw new Error(
+          'Your wallet returned the transaction unsigned — the deploy was NOT sent. Approve the prompt inside the wallet app and retry.'
+        );
+      }
       setTxPending('Submitting the market deploy…');
-      const signature = await devnetConn.sendRawTransaction(deployTx.serialize(), { maxRetries: 3 });
+      const signature = await devnetConn.sendRawTransaction(deployToSend.serialize(), { maxRetries: 3 });
       const res = { marketId, marketPda: marketPda.toBase58(), signature: String(signature) };
       pushReceipt(`Created market #${res.marketId} · ${cleanName}`, res.signature, {
         kind: 'create',
@@ -1161,6 +1194,27 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
   };
 
   const activeDirMeta = SWAP_DIRECTIONS.find((d) => d.id === direction) ?? SWAP_DIRECTIONS[0];
+
+  useEffect(() => {
+    void demoWalletLocked().then((locked) => {
+      if (locked) setUnlockOpen(true);
+    });
+  }, []);
+
+  const handleUnlockDemoWallet = async () => {
+    setUnlockBusy(true);
+    setUnlockErr(null);
+    const ok = await unlockDemoWallet(unlockPw);
+    setUnlockBusy(false);
+    if (!ok) {
+      setUnlockErr('Wrong passphrase. The Hackathon wallet stays locked — nothing was signed.');
+      return;
+    }
+    setUnlockOpen(false);
+    // Re-resolve the signer with the token in place, so trades use the funded
+    // Hackathon wallet instead of the throwaway local burner.
+    window.location.reload();
+  };
 
   return (
     <div className="space-y-4">
@@ -1426,6 +1480,15 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
                 Yours ({activePubkey ? markets.filter((m) => m.decoded.authority === activePubkey.toBase58()).length : 0})
               </button>
             </div>
+            <select
+              value={marketSort}
+              onChange={(e) => setMarketSort(e.target.value === 'volume' ? 'volume' : 'newest')}
+              aria-label="Sort markets"
+              className="rounded-xl border border-white/10 bg-black/40 px-3 py-1.5 font-mono text-xs text-white focus:border-[#00F0FF]/50 focus:outline-none"
+            >
+              <option value="newest">Sort: newest</option>
+              <option value="volume">Sort: biggest pool</option>
+            </select>
             <input
               type="text"
               value={searchQuery}
@@ -2105,6 +2168,48 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
                 {txPending ? `${txPending}${pendingSecs > 0 ? ` ${pendingSecs}s` : ''}` : 'Deploy Market on Solana Devnet'}
               </button>
             </form>
+          </div>
+        </div>
+      )}
+
+      {unlockOpen && (
+        <div className="fixed inset-0 z-[70] flex items-end justify-center bg-black/80 p-4 sm:items-center">
+          <div className="w-full max-w-sm rounded-2xl border border-white/15 bg-[#0b0f1a] p-5 shadow-2xl">
+            <h3 className="font-display text-base font-bold text-white">Hackathon wallet is locked</h3>
+            <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+              The funded demo wallet signs real devnet transactions, so the passphrase is checked by
+              the server before the key is handed to this browser. Without it you can still browse
+              every market, or trade with your own Phantom.
+            </p>
+            <input
+              type="password"
+              autoComplete="off"
+              value={unlockPw}
+              onChange={(e) => setUnlockPw(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void handleUnlockDemoWallet();
+              }}
+              placeholder="Hackathon passphrase"
+              className="mt-4 w-full rounded-xl border border-white/15 bg-black/50 px-3 py-2.5 font-mono text-sm text-white placeholder:text-slate-500 focus:border-[#14F195]/60 focus:outline-none"
+            />
+            {unlockErr && <p className="mt-2 text-[11px] text-rose-400">{unlockErr}</p>}
+            <div className="mt-4 flex gap-2">
+              <button
+                type="button"
+                onClick={() => void handleUnlockDemoWallet()}
+                disabled={unlockBusy || !unlockPw.trim()}
+                className="flex-1 rounded-xl bg-gradient-to-r from-[#14F195] to-[#00F0FF] px-3 py-2.5 font-display text-sm font-bold text-[#070512] disabled:opacity-50"
+              >
+                {unlockBusy ? 'Checking…' : 'Unlock wallet'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setUnlockOpen(false)}
+                className="rounded-xl border border-white/15 px-3 py-2.5 text-sm text-slate-300"
+              >
+                Browse only
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -101,6 +101,42 @@ function judgeToken(): string {
   }
 }
 
+/** True when the server refuses to hand out the demo key without a password. */
+export async function demoWalletLocked(): Promise<boolean> {
+  try {
+    const res = await fetch('/api/demo/wallet', { cache: 'no-store' });
+    return res.status === 403;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Judge/hackathon passphrase. The check happens on the server, so the pass is
+ * required to obtain the signing key at all — it is not a client-side curtain.
+ */
+export async function unlockDemoWallet(password: string): Promise<boolean> {
+  const pw = password.trim();
+  if (!pw) return false;
+  try {
+    const res = await fetch(`/api/demo/wallet?t=${encodeURIComponent(pw)}`, { cache: 'no-store' });
+    if (!res.ok) return false;
+    const data = (await res.json()) as { enabled?: boolean; secretKey?: string };
+    if (!data.enabled || !data.secretKey) return false;
+    const kp = decodeSecret(data.secretKey);
+    if (!kp) return false;
+    try {
+      window.sessionStorage.setItem(JUDGE_TOKEN_KEY, pw);
+    } catch {
+      // private mode — the caller falls back to a local burner
+    }
+    persist(kp);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function loadDemoKeypair(): Promise<{ keypair: Keypair; source: DemoWalletInfo['source'] }> {
   try {
     const token = judgeToken();

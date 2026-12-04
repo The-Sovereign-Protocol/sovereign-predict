@@ -290,6 +290,10 @@ The two-ways-to-connect rule, written down so it doesn't drift again: **(1) Wall
 
 | **D79** | "The judge asks where is the market I just created?" — it was live but buried at position ~7000 of 7,207 markets | The list sorted by pool TVL, and the refresh only ran *after* the 30 s confirmation wait, so a brand-new 25 mUSDC pool was both last and late | Active markets now sort **newest deployment first** (`startTs` desc), the chain is re-read **immediately after the send** (not after confirmation), the fresh card carries a **NEW** badge + "newest deployment" and a **yours** badge, and a **Yours (N)** filter lists only markets your wallet created. |
 
+| **D80** | Phantom/Solflare swaps and deploys failed: *"Signature verification failed. Missing signature for public key [you]"* | `wallet.signTransaction(tx)` **returns** the signed transaction; it does not mutate in place. We ignored the return, so `tx.serialize()` sent an unsigned transaction, which Phantom simulated as *"Failed to simulate the results of this request"*. Burner mode worked because `tx.sign(burner)` really does mutate. | Swap and deploy now send `await wallet.signTransaction(tx)` and refuse to submit if the signer's signature is missing, with a plain-language reason. **This is why only your own wallet failed while the demo wallet worked.** |
+| **D81** | Expired 5-minute markets sat above live ones; no way to choose order | The list had one implicit order (pool TVL) and the newest-first sort trusted the fetch order | Ordering now happens at render time — live markets always outrank expired, then **Sort: newest** (default) or **Sort: biggest pool** via a selector. |
+| **D82** | Anyone with the link could spend the Hackathon wallet | The secret was served to every visitor by design | `DEMO_WALLET_ACCESS_TOKEN` is now set (`Hackathon888`). The key is only issued to `?judge=…` links or after the passphrase is entered in the new **Hackathon wallet is locked** prompt, which posts the passphrase to the server for the check. Wrong passphrase = no key, no signature. |
+
 ### Round 18 — two defects, verified before shipping
 
 | # | Defect | Why it happened | Verified fix |
