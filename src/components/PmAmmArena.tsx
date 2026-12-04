@@ -56,6 +56,7 @@ import { PmAmmPaperDesk } from './PmAmmPaperDesk';
 import { TradeModeBadge, deriveTradeMode, HACKATHON_WALLET } from './TradeModeBadge';
 import { AlertDialog, type AlertSpec } from './AlertDialog';
 import { confirmSignatureOutcome, extractSignatureFromError, isGasIssue, isMusdcIssue } from '@/lib/txStatus';
+import { solscanAccount, solscanTx } from '@/lib/explorer';
 import {
   appendPmAmmLedger,
   publishPmAmmPools,
@@ -181,7 +182,8 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       headline: string,
       body: string,
       signature: string,
-      extra?: string
+      extra?: string,
+      marketAccount?: string
     ) => {
       setLastReceipt({ title: headline, sig: signature, at: new Date().toLocaleTimeString() });
       setTradeResult({
@@ -190,8 +192,17 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
         message: body,
         detail: [extra, `Signature: ${signature}`].filter(Boolean).join('\n'),
         actions: [
-          { label: 'View on Solscan', href: `https://solscan.io/tx/${signature}?cluster=devnet`, tone: 'primary' },
-          { label: 'Done', tone: 'ghost' },
+          { label: 'View tx on Solscan', href: `https://solscan.io/tx/${signature}?cluster=devnet`, tone: 'primary' },
+          ...(marketAccount
+            ? [
+                {
+                  label: 'View market on Solscan',
+                  href: solscanAccount(marketAccount, 'devnet'),
+                  tone: 'ghost' as const,
+                },
+              ]
+            : []),
+          { label: 'Done', tone: 'ghost' as const },
         ],
       });
     },
@@ -508,7 +519,13 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
   const pushReceipt = (
     label: string,
     sig: string,
-    meta: { kind: 'swap' | 'lp' | 'create' | 'claim' | 'sim'; simulated?: boolean; marketName?: string } = {
+    meta: {
+      kind: 'swap' | 'lp' | 'create' | 'claim' | 'sim';
+      simulated?: boolean;
+      marketName?: string;
+      marketPda?: string;
+      marketId?: number;
+    } = {
       kind: 'swap',
     }
   ) => {
@@ -522,6 +539,12 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       sig,
       simulated: meta.simulated,
       marketName: meta.marketName ?? selectedMarket?.decoded.name,
+      marketPda: meta.marketPda ?? selectedMarket?.decoded.publicKey,
+      marketId:
+        meta.marketId ??
+        (selectedMarket && Number.isFinite(Number(selectedMarket.decoded.marketId))
+          ? Number(selectedMarket.decoded.marketId)
+          : undefined),
     });
   };
 
@@ -939,19 +962,25 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
         initialPriceBps,
         depositUsdc,
       });
-      pushReceipt(`Create Market: ${cleanName}`, res.signature, { kind: 'create' });
+      pushReceipt(`Created market #${res.marketId} · ${cleanName}`, res.signature, {
+        kind: 'create',
+        marketName: cleanName,
+        marketPda: res.marketPda,
+        marketId: res.marketId,
+      });
       pushStatus({
         kind: 'ok',
-        text: `Live pm-AMM Market deployed on Devnet (${res.marketPda.slice(0, 6)}…)! You earn 1% of all USDC swap volume as creator.`,
+        text: `Market #${res.marketId} "${cleanName}" is live on devnet at ${res.marketPda}. Anyone can open it from the market list; you earn 1% of every mUSDC swap as creator.`,
         sig: res.signature,
       });
       setSelectedPda(res.marketPda);
       setCreateOpen(false);
       showReceipt(
-        `Market deployed: ${cleanName}`,
-        `The pool is live on devnet with ${depositUsdc} mUSDC of starting liquidity and a ${newInitPct}% YES price. You earn 1% of every mUSDC swap as the creator.`,
+        `Market #${res.marketId} deployed: ${cleanName}`,
+        `Live on devnet with ${depositUsdc} mUSDC of starting liquidity at a ${newInitPct}% YES price. Market ID #${res.marketId} · PDA ${res.marketPda} · creator earns 1% of every mUSDC swap.`,
         String(res.signature),
-        `Market account ${res.marketPda}`
+        `Market account ${res.marketPda}`,
+        res.marketPda
       );
       await Promise.all([refreshMarkets(true), refreshBalances()]);
     } catch (err) {
@@ -1349,6 +1378,17 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
                         <span className="font-mono text-[10px] text-slate-400">
                           ID #{decoded.marketId}
                         </span>
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-[9px] text-slate-500">
+                        <span className="truncate">PDA {decoded.publicKey}</span>
+                        <a
+                          href={solscanAccount(decoded.publicKey, 'devnet')}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="shrink-0 font-bold text-[#14F195] hover:underline"
+                        >
+                          Solscan ↗
+                        </a>
                       </div>
                       <button
                         type="button"

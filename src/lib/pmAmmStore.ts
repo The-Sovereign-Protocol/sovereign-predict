@@ -24,6 +24,10 @@ export interface PmAmmLedgerEntry {
   detail?: string;
   sig?: string;
   marketName?: string;
+  /** Market account address (PDA) for create/swap rows, so the row is checkable. */
+  marketPda?: string;
+  /** On-chain market number, shown as `ID #123`. */
+  marketId?: number;
   notionalUsd?: number;
   simulated?: boolean;
 }

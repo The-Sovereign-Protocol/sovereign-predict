@@ -23,7 +23,7 @@ import { AttentionPosition, KeeperLogEntry, computePositionPnl } from '@/lib/exi
 import { BinaryPosition, TradeRecordEntry } from '@/lib/portfolioTypes';
 import type { PmAmmLedgerEntry } from '@/lib/pmAmmStore';
 import { solscanTxUrl } from '@pm-amm/sdk';
-import { shortSignature, solscanTx } from '@/lib/explorer';
+import { shortSignature, solscanAccount, solscanTx } from '@/lib/explorer';
 
 interface PortfolioDashboardProps {
   balanceUsd: number;
@@ -405,8 +405,19 @@ export function PortfolioDashboard({
                     <span className="block truncate font-bold text-white">{entry.label}</span>
                     <span className="block truncate text-[9px] text-slate-400">
                       {entry.ts} · {entry.kind.toUpperCase()}
+                      {typeof entry.marketId === 'number' ? ` · ID #${entry.marketId}` : ''}
                       {entry.simulated ? ' · simulated' : ''}
                     </span>
+                    {entry.marketPda ? (
+                      <a
+                        href={solscanAccount(entry.marketPda, 'devnet')}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="block truncate text-[9px] text-slate-500 hover:text-[#14F195]"
+                      >
+                        PDA {entry.marketPda} ↗
+                      </a>
+                    ) : null}
                   </span>
                   {entry.sig && !entry.simulated ? (
                     <a
