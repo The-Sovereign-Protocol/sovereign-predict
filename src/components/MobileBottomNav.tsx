@@ -37,7 +37,7 @@ export function MobileBottomNav({
   return (
     <>
       {/* Floating ticket / live PnL pill */}
-      {!ticketOpen && (
+      {!ticketOpen && openPositions > 0 && (
         <button
           type="button"
           onClick={onOpenTicket}

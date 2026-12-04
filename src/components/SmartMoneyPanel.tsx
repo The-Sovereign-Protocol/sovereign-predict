@@ -267,7 +267,7 @@ export function SmartMoneyPanel({
         )}
 
         {/* Mobile wallet cards */}
-        <div className="space-y-2 md:hidden">
+        <div className="space-y-2 lg:hidden">
           {wallets.map((w) => {
             const lowSample = isLowSampleWallet(w);
             return (
@@ -322,7 +322,7 @@ export function SmartMoneyPanel({
           })}
         </div>
 
-        <div className="hidden overflow-x-auto md:block">
+        <div className="hidden overflow-x-auto lg:block">
           <table className="w-full text-left font-mono text-[11px] tabular-nums">
             <thead className="border-b border-[#1E293B] text-[10px] uppercase text-slate-400">
               <tr>

@@ -215,6 +215,17 @@ Reported after testing **https://sovereign-predict-iota.vercel.app** on iOS Safa
 3. Redeploy once. The chooser's **Hackathon Wallet** row then loads that exact key — and because it shares storage with `pmAmmBurner`, the pm-AMM arena spends from the same funded wallet.
 4. Never fund it with mainnet SOL: `/api/demo/wallet` is public by design so the browser can sign.
 
+
+### Round 3 — iPhone screenshot triage
+
+| # | What the screenshot proves | Action |
+| --- | --- | --- |
+| **D20** | Radar renders **2 columns + one orphan card**; screener renders the **dense desktop table**; sub-tabs wrap into 2 rows. All three are `sm:`/`md:` rules firing — i.e. the phone is laying out at **768–1023 px** (Safari desktop-site mode or zoomed out), not 390. | Every dense rule moved behind `lg:` (1024). Below that: 1-column radar, card list instead of the table, single swipe row for the tabs. Phones now get the light layout at any width < 1024. |
+| **D21** | Tab row order + long labels | `$PREDICT pm-AMM` moved **last** (it is the only tab that swaps to full width). Labels shortened and given glyphs: 🔥 Pump.fun · 📡 Smart Money · 🎯 Binary · 🔀 Poly Arb · 📈 Perps · 💠 pm-AMM |
+| **D22** | Floating "Trade ticket" pill sits on top of table rows | Pill only renders when there are open positions (i.e. when it is showing PnL); otherwise the Bet buttons and bottom bar cover that job. |
+| **D23** | Phantom "opened the website" | **Docs confirmed:** Phantom moved universal links to `phantom.com` (`phantom.app/ul/...` now lands on marketing). Link rebuilt as `https://phantom.com/ul/browse/<url>?ref=<url>`. |
+| **D24** | "All wallets not able to connect" | Chooser no longer closes blindly: it shows Connecting…, a **9 s timeout error** with the reason, and an explicit `Open in <Wallet> app →` link (docs: browse deeplinks must be a real user click). Added the official **Solana Mobile Wallet Adapter** row (`@solana-mobile/wallet-adapter-mobile` is already installed) — the documented way for a phone browser to hand off to Phantom/Solflare. Plus a manual `connect()` fallback if auto-connect does not fire. |
+
 **Answer on the prefilled wallet:** yes — but not hard-coded in the repo (public GitHub + it would be drained instantly).
 Design: the key lives in a Vercel **sensitive env var** (`DEMO_WALLET_SECRET_KEY`); `/api/demo/wallet` hands it to the client only so the
 one-tap "Hackathon Wallet" can sign locally. Devnet only, never mainnet funds.

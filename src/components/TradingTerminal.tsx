@@ -1798,15 +1798,17 @@ export function TradingTerminal() {
           )}
 
           {/* Single-Row Sub-Tab Strip (swipe rail on phones, wraps on desktop) */}
-          <div className="sp-rail no-scrollbar items-center gap-1.5 pb-0.5 sm:flex-wrap sm:overflow-visible">
+          <div className="sp-rail no-scrollbar -mx-3 items-center gap-1.5 px-3 pb-0.5 lg:mx-0 lg:flex-wrap lg:overflow-visible lg:px-0">
             {(
               [
-                { id: 'pump', label: 'Pump.fun Attention' },
-                { id: 'smart_money', label: 'Smart-Money Radar' },
-                { id: 'binary', label: 'Binary Markets' },
-                { id: 'pm_amm_arena', label: '$PREDICT pm-AMM' },
-                { id: 'poly_arb', label: 'Polymarket Arb' },
-                { id: 'perps', label: 'Attention Perps' },
+                // pm-AMM sits last: it is the only tab that swaps to a
+                // full-width layout, so it should not break the row rhythm.
+                { id: 'pump', label: 'Pump.fun', icon: '🔥' },
+                { id: 'smart_money', label: 'Smart Money', icon: '📡' },
+                { id: 'binary', label: 'Binary', icon: '🎯' },
+                { id: 'poly_arb', label: 'Poly Arb', icon: '🔀' },
+                { id: 'perps', label: 'Perps', icon: '📈' },
+                { id: 'pm_amm_arena', label: 'pm-AMM', icon: '💠' },
               ] as const
             ).map((tab) => (
               <button
@@ -1834,6 +1836,9 @@ export function TradingTerminal() {
                     : 'text-slate-300 hover:text-white'
                 }`}
               >
+                <span aria-hidden="true" className="mr-1 opacity-90">
+                  {tab.icon}
+                </span>
                 {tab.label}
               </button>
             ))}
@@ -1992,7 +1997,7 @@ export function TradingTerminal() {
               )}
 
               {/* Mobile card view — dense pro table stays on md+ */}
-              <div className="space-y-2 md:hidden">
+              <div className="space-y-2 lg:hidden">
                 {evaluatedTokens.map((ev) => {
                   const isLinked = linkedTokenMint === ev.token.mint && orderMode === 'attention';
                   const isExpanded = expandedMint === ev.token.mint;
@@ -2121,7 +2126,7 @@ export function TradingTerminal() {
               </div>
 
               {/* High-Density Discovery Table */}
-              <div className="hidden overflow-x-auto md:block">
+              <div className="hidden overflow-x-auto lg:block">
                 <table className="w-full text-left font-mono text-[11px] tabular-nums">
                   <thead className="border-b border-[#1E293B] text-[10px] uppercase text-slate-400">
                     <tr>
