@@ -1798,7 +1798,7 @@ export function TradingTerminal() {
           )}
 
           {/* Single-Row Sub-Tab Strip (swipe rail on phones, wraps on desktop) */}
-          <div className="sp-rail no-scrollbar -mx-3 items-center gap-1.5 px-3 pb-0.5 lg:mx-0 lg:flex-wrap lg:overflow-visible lg:px-0">
+          <div className="sp-rail no-scrollbar w-full items-center justify-start gap-1.5 pb-0.5 lg:flex-wrap lg:overflow-visible">
             {(
               [
                 // pm-AMM sits last: it is the only tab that swaps to a

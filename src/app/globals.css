@@ -408,12 +408,11 @@ body {
 
 .sp-rail {
   display: flex;
+  justify-content: flex-start;
   overflow-x: auto;
-  scroll-snap-type: x proximity;
   -webkit-overflow-scrolling: touch;
 }
 .sp-rail > * {
-  scroll-snap-align: start;
   flex-shrink: 0;
 }
 

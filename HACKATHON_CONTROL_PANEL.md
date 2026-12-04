@@ -226,6 +226,15 @@ Reported after testing **https://sovereign-predict-iota.vercel.app** on iOS Safa
 | **D23** | Phantom "opened the website" | **Docs confirmed:** Phantom moved universal links to `phantom.com` (`phantom.app/ul/...` now lands on marketing). Link rebuilt as `https://phantom.com/ul/browse/<url>?ref=<url>`. |
 | **D24** | "All wallets not able to connect" | Chooser no longer closes blindly: it shows Connecting…, a **9 s timeout error** with the reason, and an explicit `Open in <Wallet> app →` link (docs: browse deeplinks must be a real user click). Added the official **Solana Mobile Wallet Adapter** row (`@solana-mobile/wallet-adapter-mobile` is already installed) — the documented way for a phone browser to hand off to Phantom/Solflare. Plus a manual `connect()` fallback if auto-connect does not fire. |
 
+
+### Round 4 — device retest
+
+| # | Reported | Root cause | Fix |
+| --- | --- | --- | --- |
+| **D25** | Connect modal will not close when tapping elsewhere | `WalletChooser` was mounted **inside** `<header class="sticky … backdrop-blur-xl">`. `backdrop-filter` makes an ancestor the containing block for `position: fixed`, so the overlay was measured against the 60 px header and the backdrop never covered the page. | Rendered through `createPortal(…, document.body)` + `Escape` to close. Click-outside now works. |
+| **D26** | Sub-tab pills look centred on every tab but sit left on Pump.fun | `.sp-rail` had `scroll-snap-type: x proximity` with `scroll-snap-align: start`, so the row stayed snapped mid-scroll; plus `-mx-3 px-3` shifted it 12 px left of every other element. | Snapping removed, gutters normalised, `justify-content: flex-start`. Row now aligns with the content column on every tab. |
+| **D27** | TokenPocket opens its website; Trust says "deeplink failed" | We shipped `installUrl`/deeplink for wallets with no reliable universal-link spec (Trust returns an error, TokenPocket has no public browse deeplink). | Both are now shown **only when the app injects its provider** (i.e. inside their in-app browser). No dead rows. Phantom (`phantom.com/ul/browse`, documented) and Solflare stay, plus the Solana Mobile Wallet Adapter row. |
+
 **Answer on the prefilled wallet:** yes — but not hard-coded in the repo (public GitHub + it would be drained instantly).
 Design: the key lives in a Vercel **sensitive env var** (`DEMO_WALLET_SECRET_KEY`); `/api/demo/wallet` hands it to the client only so the
 one-tap "Hackathon Wallet" can sign locally. Devnet only, never mainnet funds.

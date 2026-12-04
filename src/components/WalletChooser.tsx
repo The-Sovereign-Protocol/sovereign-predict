@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useWallet } from '@solana/wallet-adapter-react';
 import { AlertTriangle, Check, Copy, ExternalLink, Loader2, ShieldCheck, Smartphone, X } from 'lucide-react';
 import { HACKATHON_WALLET_NAME } from '@/lib/hackathonWalletAdapter';
@@ -92,6 +93,7 @@ export function WalletChooser({ open, onClose }: WalletChooserProps) {
   const [busy, setBusy] = useState<WalletId | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [mounted, setMounted] = useState(false);
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const connectedRef = useRef(false);
   const connectingRef = useRef(false);
@@ -100,6 +102,21 @@ export function WalletChooser({ open, onClose }: WalletChooserProps) {
     connectedRef.current = connected;
     connectingRef.current = connecting;
   }, [connected, connecting]);
+
+  useEffect(() => {
+    setMounted(true);
+    return () => setMounted(false);
+  }, []);
+
+  // Escape closes the sheet like every other dialog in the app.
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
 
   const isMobile = useMemo(() => {
     if (typeof navigator === 'undefined') return false;
@@ -190,16 +207,29 @@ export function WalletChooser({ open, onClose }: WalletChooserProps) {
     }
   };
 
-  const visible = OPTIONS.filter((o) => o.id !== 'mwa' || readiness.has('Mobile Wallet Adapter'));
+  // Only surface a wallet we can actually reach: injected here, or a verified
+  // universal link. TokenPocket/Trust deeplinks are unreliable (Trust returns
+  // "deeplink failed"), so they appear only when the app injects its provider.
+  const visible = OPTIONS.filter((o) => {
+    if (o.id === 'mwa') return readiness.has('Mobile Wallet Adapter');
+    if (o.id === 'trust' || o.id === 'tokenpocket') return readiness.has(o.adapterName ?? '');
+    return true;
+  });
 
-  return (
+  if (!mounted) return null;
+
+  const sheet = (
     <div
       className="fixed inset-0 z-[70] flex items-end justify-center sm:items-center"
       role="dialog"
       aria-modal="true"
       aria-label="Connect a wallet"
     >
-      <button type="button" aria-label="Close" onClick={onClose} className="absolute inset-0 bg-black/75 backdrop-blur-sm" />
+      <div
+        role="presentation"
+        onClick={onClose}
+        className="absolute inset-0 bg-black/75 backdrop-blur-sm"
+      />
 
       <div className="sp-sheet relative max-h-[88vh] w-full max-w-md overflow-y-auto overscroll-contain rounded-t-3xl border border-white/10 bg-[#0B0A16] p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl sm:rounded-2xl">
         <div className="mb-3 flex items-start justify-between gap-3">
@@ -338,10 +368,15 @@ export function WalletChooser({ open, onClose }: WalletChooserProps) {
         <p className="mt-3 flex items-start gap-1.5 rounded-lg border border-white/10 bg-white/[0.03] p-2 text-[10px] leading-snug text-slate-400">
           <ShieldCheck className="mt-0.5 h-3 w-3 shrink-0 text-[#14F195]" />
           Devnet only. The Hackathon Wallet holds test SOL to click through the flow — never send real funds to it.
+          <br />
+          TokenPocket / Trust only inject a provider inside their own in-app browser — open this site from the wallet's
+          DApp tab if you want to sign with one of them.
         </p>
       </div>
     </div>
   );
+
+  return createPortal(sheet, document.body);
 }
 
 export { short as shortenAddress };
