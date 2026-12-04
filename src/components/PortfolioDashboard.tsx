@@ -2,6 +2,7 @@
 
 import { FundWalletCard } from './FundWalletCard';
 import { DevnetWalletPanel } from './DevnetWalletPanel';
+import { TruthPanel } from './TruthPanel';
 
 import { useState } from 'react';
 import {
@@ -242,6 +243,7 @@ export function PortfolioDashboard({
 
       </div>
 
+      <TruthPanel lastTx={tradeRecord.find((r) => r.signature)?.signature ?? null} />
       <FundWalletCard />
       <DevnetWalletPanel />
 

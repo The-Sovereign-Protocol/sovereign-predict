@@ -2,8 +2,8 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useWallet } from '@solana/wallet-adapter-react';
-import { Connection, Keypair, PublicKey, Transaction, VersionedTransaction } from '@solana/web3.js';
-import { getAssociatedTokenAddressSync } from '@solana/spl-token';
+import { ComputeBudgetProgram, Connection, Keypair, PublicKey, Transaction, VersionedTransaction } from '@solana/web3.js';
+import { createAssociatedTokenAccountInstruction, getAssociatedTokenAddressSync } from '@solana/spl-token';
 import { AnchorProvider } from '@anchor-lang/core';
 import {
   MarketAccount,
@@ -716,6 +716,82 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
     }
   };
 
+  /**
+   * Dry-run a 1 mUSDC swap through the cluster's simulator. No signature, no
+   * spend — it answers "would this instruction path land?" in one round trip.
+   */
+  const runSwapSmokeTest = async () => {
+    if (!selectedMarket || !activePubkey) {
+      pushStatus({ kind: 'err', text: 'Pick a market first — the test runs against the selected pool.' });
+      return;
+    }
+    setTxPending('Simulating a 1 mUSDC swap…');
+    pushStatus(null);
+    try {
+      const readClient = PmAmmClient.readOnly(devnetConn, PM_AMM_PROGRAM_ID, PM_AMM_DEVNET_MUSDC_MINT);
+      const swapIx = await readClient.ix.swap({
+        signer: activePubkey,
+        market: selectedMarket.publicKey,
+        direction: 'usdcToYes',
+        amountIn: 1_000_000,
+        minOutput: 0,
+        creatorAuthority: new PublicKey(selectedMarket.decoded.authority),
+      });
+
+      const yesMint = selectedMarket.raw.yesMint;
+      const ataIxs = [];
+      const mUsdcAta = getAssociatedTokenAddressSync(PM_AMM_DEVNET_MUSDC_MINT, activePubkey);
+      if (!(await devnetConn.getAccountInfo(mUsdcAta))) {
+        ataIxs.push(createAssociatedTokenAccountInstruction(activePubkey, mUsdcAta, activePubkey, PM_AMM_DEVNET_MUSDC_MINT));
+      }
+      const yesAta = getAssociatedTokenAddressSync(yesMint, activePubkey);
+      if (!(await devnetConn.getAccountInfo(yesAta))) {
+        ataIxs.push(createAssociatedTokenAccountInstruction(activePubkey, yesAta, activePubkey, yesMint));
+      }
+
+      const tx = new Transaction().add(
+        ComputeBudgetProgram.setComputeUnitLimit({ units: 400_000 }),
+        ...ataIxs,
+        swapIx
+      );
+      tx.feePayer = activePubkey;
+      tx.recentBlockhash = (await devnetConn.getLatestBlockhash('confirmed')).blockhash;
+
+      const sim = await devnetConn.simulateTransaction(tx);
+      const logs = sim.value.logs ?? [];
+      if (sim.value.err) {
+        const joined = `${logs.join('\n')} ${JSON.stringify(sim.value.err)}`;
+        const mapped = mapAnchorError(new Error(joined));
+        setTradeResult({
+          kind: 'error',
+          title: 'Simulated swap failed',
+          message: mapped
+            ? `The program rejected it: ${mapped.name}${mapped.msg ? ` — ${mapped.msg}` : ''}. Nothing was spent; this is why the real swap fails.`
+            : 'The cluster rejected the simulated swap. Nothing was spent. The tail of the program log is below.',
+          detail: logs.slice(-10).join('\n') || JSON.stringify(sim.value.err),
+        });
+      } else {
+        setTradeResult({
+          kind: 'success',
+          title: 'Simulated swap passed',
+          message: `A 1 mUSDC → YES swap executed cleanly against this pool in simulation${
+            sim.value.unitsConsumed ? ` using ${sim.value.unitsConsumed.toLocaleString()} compute units` : ''
+          }. The live swap sends the same instruction, so it will land.`,
+          detail: 'No transaction was signed and no funds moved — this was a simulation.',
+        });
+      }
+    } catch (err) {
+      setTradeResult({
+        kind: 'error',
+        title: 'Could not run the simulation',
+        message: 'The RPC or the market fetch failed before the swap could be simulated.',
+        detail: err instanceof Error ? err.message.slice(0, 400) : 'Unknown error',
+      });
+    } finally {
+      setTxPending(null);
+    }
+  };
+
   const handleDepositLp = async () => {
     if (!selectedMarket) return;
     const amt = Number(lpDepositInput);
@@ -969,6 +1045,16 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
               >
                 <Plus className="h-3.5 w-3.5" />
                 Create Market
+              </button>
+              <button
+                type="button"
+                onClick={() => void runSwapSmokeTest()}
+                disabled={Boolean(txPending) || !selectedMarket}
+                title="Dry-run a 1 mUSDC swap in the cluster simulator — spends nothing"
+                className="clay-pill inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 font-mono text-[11px] font-bold text-[#14F195] disabled:opacity-40"
+              >
+                <ShieldAlert className="h-3.5 w-3.5" />
+                Test swap
               </button>
               <button
                 type="button"

@@ -285,6 +285,14 @@ The two-ways-to-connect rule, written down so it doesn't drift again: **(1) Wall
 | **D42** | Portfolio transaction history must prove a trade is real | `TradeRecordEntry` gained `signature` + `cluster`. On-chain pm-AMM fills now write a row tagged **`pm-AMM Devnet`** with a clickable signature; everything that never touched the chain is explicitly tagged **"paper · not on-chain"** — the two can no longer be confused. The right-rail trade record in the terminal shows the same tag. |
 
 
+### Round 16 — the honest count
+
+| # | Ask | Delivered |
+| --- | --- | --- |
+| **D67** | "This is a trading game that fools me" | New **What is actually real** panel at the top of Portfolio: six modules, each tagged **ON-CHAIN**, **LIVE DATA · PAPER FILL**, or **SIMULATED**, with its data source and what pressing the button actually does. Current tally: **1 of 6 settles on-chain** (pm-AMM). |
+| **D68** | Named the offenders | Smart Money is marked as live data with **locally generated co-buy clusters** (the Cabal Risk score), Binary LMSR as app-seeded markets, Perps as having no venue. Nothing claims to be an execution it is not. |
+| **D69** | "I cannot tell whether pm-AMM even works" | **Test swap** button in the arena header: builds the exact 1 mUSDC swap instruction (compute budget + ATA creates included) and runs it through `simulateTransaction`. Spends nothing, signs nothing, returns **passed** with compute units or **failed** with the decoded program error. |
+
 ### Round 15 — my fast path broke swaps; reverted
 
 | # | Symptom | Cause | Fix |
