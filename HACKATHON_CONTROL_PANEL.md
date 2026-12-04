@@ -170,6 +170,9 @@
 | `GET /api/actions/pm-amm?nocache=1` | icon + links resolve to the production domain |
 | Devnet RPC from Vercel | **works** (the sandbox-hosted copy could not reach Devnet — that limitation is gone) |
 
+**Round 2 deployed:** `dpl_BbRhXkJUXygk8xh4CfHCv7v8Ay6U` @ `02dd35d` → READY in 53 s, alias promoted to
+`sovereign-predict-iota.vercel.app`, verified live (`/` 200 with radar + screener, `/api/demo/wallet` 200).
+
 > **Deploy discipline:** pushes never trigger a build (`vercel.json` + project setting). Ship with `vercel --prod`.
 > Because production was bootstrapped from the feature branch, merging the branch PR into `main` keeps the dashboard's
 > "Deploy from main" behaviour honest. Auto-deploy stays off either way.
