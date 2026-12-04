@@ -124,6 +124,75 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
   const [statusNotice, setStatusNotice] = useState<{ kind: 'ok' | 'err'; text: string; sig?: string } | null>(null);
   const [signerSource, setSignerSource] = useState<'server-key' | 'local-key' | 'fresh' | null>(null);
   const [alert, setAlert] = useState<AlertSpec | null>(null);
+  const [tradeResult, setTradeResult] = useState<AlertSpec | null>(null);
+
+  const fmt = (n: number) => n.toLocaleString('en-US', { maximumFractionDigits: 2 });
+
+  /**
+   * Say what a swap actually did, in the words a first-time judge needs:
+   * what was paid, what was received, and what the shares are worth at expiry.
+   */
+  const describeSwap = useCallback(
+    (dir: SwapDirection, amountIn: number, out: number, marketName: string) => {
+      const head: Record<SwapDirection, { label: string; title: string; body: string }> = {
+        usdcToYes: {
+          label: `Bought ${fmt(out)} YES · paid ${fmt(amountIn)} mUSDC`,
+          title: `Bought ${fmt(out)} YES for ${fmt(amountIn)} mUSDC`,
+          body: `You swapped ${fmt(amountIn)} mUSDC into ${fmt(out)} YES shares on "${marketName}". If this market resolves YES those shares pay out ${fmt(out)} mUSDC; if it resolves NO they pay 0 and you keep the position as a loss. You can sell them back into mUSDC at any time before expiry.`,
+        },
+        usdcToNo: {
+          label: `Bought ${fmt(out)} NO · paid ${fmt(amountIn)} mUSDC`,
+          title: `Bought ${fmt(out)} NO for ${fmt(amountIn)} mUSDC`,
+          body: `You swapped ${fmt(amountIn)} mUSDC into ${fmt(out)} NO shares on "${marketName}". NO pays out ${fmt(out)} mUSDC if the market resolves NO, and 0 if it resolves YES. You can sell them back into mUSDC before expiry.`,
+        },
+        yesToUsdc: {
+          label: `Sold ${fmt(amountIn)} YES · received ${fmt(out)} mUSDC`,
+          title: `Sold ${fmt(amountIn)} YES for ${fmt(out)} mUSDC`,
+          body: `Your ${fmt(amountIn)} YES shares were swapped back into ${fmt(out)} mUSDC at the pool price. That cash is already in your wallet — the position is closed.`,
+        },
+        noToUsdc: {
+          label: `Sold ${fmt(amountIn)} NO · received ${fmt(out)} mUSDC`,
+          title: `Sold ${fmt(amountIn)} NO for ${fmt(out)} mUSDC`,
+          body: `Your ${fmt(amountIn)} NO shares were swapped back into ${fmt(out)} mUSDC at the pool price. The position is closed.`,
+        },
+        yesToNo: {
+          label: `Flipped ${fmt(amountIn)} YES → ${fmt(out)} NO · 0% fee`,
+          title: `Flipped ${fmt(amountIn)} YES into ${fmt(out)} NO`,
+          body: `You didn't add money — your ${fmt(amountIn)} YES shares became ${fmt(out)} NO shares at a 0% fee. You are now betting the other side.`,
+        },
+        noToYes: {
+          label: `Flipped ${fmt(amountIn)} NO → ${fmt(out)} YES · 0% fee`,
+          title: `Flipped ${fmt(amountIn)} NO into ${fmt(out)} YES`,
+          body: `You didn't add money — your ${fmt(amountIn)} NO shares became ${fmt(out)} YES shares at a 0% fee. You are now betting the other side.`,
+        },
+      };
+      return head[dir];
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+
+  const showReceipt = useCallback(
+    (
+      headline: string,
+      body: string,
+      signature: string,
+      extra?: string
+    ) => {
+      setTradeResult({
+        kind: 'success',
+        title: headline,
+        message: body,
+        detail: [extra, `Signature: ${signature}`].filter(Boolean).join('\n'),
+        actions: [
+          { label: 'View on Solscan', href: `https://solscan.io/tx/${signature}?cluster=devnet`, tone: 'primary' },
+          { label: 'Done', tone: 'ghost' },
+        ],
+      });
+    },
+    []
+  );
+
   const applyStatus = setStatusNotice;
 
   /** Inline banner for everything; blocking popup for anything that stopped a fill. */
@@ -381,6 +450,29 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
     };
   }, [selectedMarket, direction, amountInput]);
 
+  const plainExplain = useMemo(() => {
+    if (!quotePreview || !selectedMarket) return null;
+    const amt = Number(amountInput);
+    const out = quotePreview.outHuman;
+    const m = `"${selectedMarket.decoded.name}"`;
+    switch (direction) {
+      case 'usdcToYes':
+        return `You pay ${amt} mUSDC and receive ≈${out.toFixed(2)} YES on ${m}. Each YES pays 1 mUSDC if the market resolves YES — that is ${out.toFixed(2)} mUSDC back. If it resolves NO, they are worth 0 and you lose the ${amt} mUSDC.`;
+      case 'usdcToNo':
+        return `You pay ${amt} mUSDC and receive ≈${out.toFixed(2)} NO on ${m}. Each NO pays 1 mUSDC if the market resolves NO — that is ${out.toFixed(2)} mUSDC back. If it resolves YES, they are worth 0 and you lose the ${amt} mUSDC.`;
+      case 'yesToUsdc':
+        return `You are selling ${amt} YES back into the pool for ≈${out.toFixed(2)} mUSDC. The bet closes now and the cash lands in your wallet.`;
+      case 'noToUsdc':
+        return `You are selling ${amt} NO back into the pool for ≈${out.toFixed(2)} mUSDC. The bet closes now and the cash lands in your wallet.`;
+      case 'yesToNo':
+        return `You are flipping ${amt} YES into ≈${out.toFixed(2)} NO with no fee and no new money. You change sides rather than cash out.`;
+      case 'noToYes':
+        return `You are flipping ${amt} NO into ≈${out.toFixed(2)} YES with no fee and no new money. You change sides rather than cash out.`;
+      default:
+        return null;
+    }
+  }, [quotePreview, selectedMarket, amountInput, direction]);
+
   const lpPreview = useMemo(() => {
     if (!selectedMarket) return null;
     const amt = Number(lpDepositInput);
@@ -483,6 +575,38 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
     });
   };
 
+  /**
+   * One place to decide whether a thrown error means "failed", "landed late"
+   * or "still unknown". Every on-chain action routes through it so no receipt
+   * is ever lost to a 30-second client timeout.
+   */
+  const settleTxFailure = useCallback(
+    async (err: unknown, signatureLabel: string): Promise<'landed' | 'pending' | 'failed'> => {
+      const sig = extractSignatureFromError(err);
+      if (!sig) {
+        pushStatus({ kind: 'err', text: formatSdkError(err) });
+        return 'failed';
+      }
+      setTxPending('Checking the chain for that signature…');
+      const { outcome, error } = await confirmSignatureOutcome(devnetConn, sig, { timeoutMs: 60_000 });
+      setTxPending(null);
+      if (outcome === 'success') {
+        pushReceipt(`${signatureLabel} · landed after a slow confirm`, sig);
+        pushStatus({ kind: 'ok', text: `${signatureLabel} landed on-chain — the client confirm timed out, the transaction did not.`, sig });
+        await Promise.all([refreshMarkets(true), refreshBalances(), refreshSelectedPosition()]);
+        return 'landed';
+      }
+      if (outcome === 'unknown') {
+        pushReceipt(`${signatureLabel} · submitted, unconfirmed`, sig);
+        pushStatus({ kind: 'ok', text: `${signatureLabel} was submitted but the cluster has not confirmed it yet. The signature is saved.`, sig });
+        return 'pending';
+      }
+      pushStatus({ kind: 'err', text: `Rejected on-chain: ${error ?? formatSdkError(err)}`, sig });
+      return 'failed';
+    },
+    [devnetConn, pushStatus, pushReceipt, refreshMarkets, refreshBalances, refreshSelectedPosition]
+  );
+
   const handleSwap = async () => {
     if (!selectedMarket || !quotePreview) return;
     if (paperMode) {
@@ -523,41 +647,26 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
         quotePreview.rawIn,
         quotePreview.minOut
       );
-      pushReceipt(`${direction} (${amountInput})`, sig);
-      pushStatus({ kind: 'ok', text: `On-chain swap confirmed on ${selectedMarket.decoded.name}!`, sig });
+      const done = describeSwap(direction, Number(amountInput), quotePreview.outHuman, selectedMarket.decoded.name);
+      pushReceipt(done.label, sig);
+      pushStatus({ kind: 'ok', text: `${done.title} — confirmed on devnet.`, sig });
+      showReceipt(
+        done.title,
+        done.body,
+        String(sig),
+        `Fee ${quotePreview.feeHuman.toFixed(4)} mUSDC · YES price after swap ${(quotePreview.priceAfter * 100).toFixed(2)}%`
+      );
       await Promise.all([refreshMarkets(true), refreshBalances(), refreshSelectedPosition()]);
     } catch (err) {
-      // The swap may have landed even though the client-side confirm timed out.
-      const stuckSig = extractSignatureFromError(err);
-      if (stuckSig) {
-        setTxPending('Checking the chain for that signature…');
-        const { outcome, error } = await confirmSignatureOutcome(devnetConn, stuckSig);
-        if (outcome === 'success') {
-          pushReceipt(`${direction} (${amountInput})`, stuckSig);
-          pushStatus({
-            kind: 'ok',
-            text: 'Landed on-chain — the swap went through, only the client-side confirmation timed out.',
-            sig: stuckSig,
-          });
-          await Promise.all([refreshMarkets(true), refreshBalances(), refreshSelectedPosition()]);
-          setTxPending(null);
-          return;
-        }
-        if (outcome === 'unknown') {
-          pushReceipt(`${direction} (${amountInput}) · unconfirmed`, stuckSig);
-          pushStatus({
-            kind: 'ok',
-            text: 'Submitted to devnet but not yet confirmed. The signature is saved — check it on Solscan before retrying.',
-            sig: stuckSig,
-          });
-          setTxPending(null);
-          return;
-        }
-        pushStatus({ kind: 'err', text: `Rejected on-chain: ${error ?? formatSdkError(err)}`, sig: stuckSig });
-        setTxPending(null);
-        return;
+      const outcome = await settleTxFailure(
+        err,
+        describeSwap(direction, Number(amountInput), quotePreview.outHuman, selectedMarket.decoded.name).label
+      );
+      if (outcome !== 'failed' && outcome !== undefined) {
+        const done = describeSwap(direction, Number(amountInput), quotePreview.outHuman, selectedMarket.decoded.name);
+        const sig = extractSignatureFromError(err);
+        if (sig) showReceipt(done.title, done.body, sig, outcome === 'pending' ? 'Not yet confirmed by the cluster — check Solscan before retrying.' : 'Landed after a slow client confirm.');
       }
-      pushStatus({ kind: 'err', text: formatSdkError(err) });
     } finally {
       setTxPending(null);
     }
@@ -599,11 +708,18 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
     pushStatus(null);
     try {
       const sig = await client.send.depositLiquidity(selectedMarket.publicKey, amt);
-      pushReceipt(`LP Deposit ($${amt} mUSDC)`, sig, { kind: 'lp' });
-      pushStatus({ kind: 'ok', text: `Deposited $${amt} mUSDC liquidity into pm-AMM pool!`, sig });
+      const sharePct = lpPreview ? lpPreview.poolSharePct.toFixed(2) : null;
+      pushReceipt(`Added ${amt} mUSDC of liquidity${sharePct ? ` · ${sharePct}% of the pool` : ''}`, sig, { kind: 'lp' });
+      pushStatus({ kind: 'ok', text: `Added ${amt} mUSDC of liquidity to the pool.`, sig });
+      showReceipt(
+        `Provided ${amt} mUSDC of liquidity`,
+        `You are now an LP in "${selectedMarket.decoded.name}"${sharePct ? `, owning ${sharePct}% of the pool` : ''}. You earn a share of every swap fee (2% per trade, half to LPs) and you can withdraw whenever you like. This is not a bet on YES or NO.`,
+        String(sig),
+        `Pool YES price ${(selectedMarket.decoded.yesPrice * 100).toFixed(2)}%`
+      );
       await Promise.all([refreshMarkets(true), refreshBalances(), refreshSelectedPosition()]);
     } catch (err) {
-      pushStatus({ kind: 'err', text: formatSdkError(err) });
+      await settleTxFailure(err, `LP deposit of ${amt} mUSDC`);
     } finally {
       setTxPending(null);
     }
@@ -663,9 +779,15 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       });
       setSelectedPda(res.marketPda);
       setCreateOpen(false);
+      showReceipt(
+        `Market deployed: ${cleanName}`,
+        `The pool is live on devnet with ${depositUsdc} mUSDC of starting liquidity and a ${newInitPct}% YES price. You earn 1% of every mUSDC swap as the creator.`,
+        String(res.signature),
+        `Market account ${res.marketPda}`
+      );
       await Promise.all([refreshMarkets(true), refreshBalances()]);
     } catch (err) {
-      pushStatus({ kind: 'err', text: formatSdkError(err) });
+      await settleTxFailure(err, `Creating "${cleanName}"`);
     } finally {
       setTxPending(null);
     }
@@ -682,11 +804,16 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
     setTxPending('Claiming winning tokens…');
     try {
       const sig = await client.send.claimWinnings(selectedMarket.publicKey);
-      pushReceipt('Claim Winnings', sig, { kind: 'claim' });
-      pushStatus({ kind: 'ok', text: 'Claimed 1:1 mUSDC payout for winning shares!', sig });
+      pushReceipt('Claimed winnings · swapped 1:1 into mUSDC', sig, { kind: 'claim' });
+      pushStatus({ kind: 'ok', text: 'Winning shares redeemed 1:1 into mUSDC.', sig });
+      showReceipt(
+        'Winnings redeemed 1:1',
+        `Your winning ${selectedMarket.decoded.name} shares were burned and paid out in mUSDC at 1:1. The cash is in your wallet now.`,
+        String(sig)
+      );
       await Promise.all([refreshBalances(), refreshSelectedPosition()]);
     } catch (err) {
-      pushStatus({ kind: 'err', text: formatSdkError(err) });
+      await settleTxFailure(err, 'Claim payout');
     } finally {
       setTxPending(null);
     }
@@ -1248,6 +1375,15 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
                 </div>
               )}
 
+              {plainExplain && (
+                <div className="mt-3 rounded-xl border border-[#00F0FF]/25 bg-[#00F0FF]/[0.06] px-3 py-2">
+                  <p className="font-mono text-[9px] uppercase tracking-wider text-[#00F0FF]">
+                    What this trade does
+                  </p>
+                  <p className="mt-0.5 text-[11px] leading-snug text-slate-200">{plainExplain}</p>
+                </div>
+              )}
+
               <button
                 type="button"
                 disabled={Boolean(txPending) || selectedMarket.decoded.resolved || selectedMarket.decoded.isExpired}
@@ -1585,6 +1721,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       )}
 
       <AlertDialog alert={alert} onClose={() => setAlert(null)} />
+      <AlertDialog alert={tradeResult} onClose={() => setTradeResult(null)} />
     </div>
   );
 }

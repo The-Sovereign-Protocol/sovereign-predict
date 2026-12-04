@@ -285,6 +285,15 @@ The two-ways-to-connect rule, written down so it doesn't drift again: **(1) Wall
 | **D42** | Portfolio transaction history must prove a trade is real | `TradeRecordEntry` gained `signature` + `cluster`. On-chain pm-AMM fills now write a row tagged **`pm-AMM Devnet`** with a clickable signature; everything that never touched the chain is explicitly tagged **"paper · not on-chain"** — the two can no longer be confused. The right-rail trade record in the terminal shows the same tag. |
 
 
+### Round 13 — "I don't know what I'm doing"
+
+| # | Complaint | Answer in the product |
+| --- | --- | --- |
+| **D55** | "Buy YES — what does that even mean?" | A **What this trade does** box sits directly above the execute button and rewrites itself as you change direction and size: *"You pay 10 mUSDC and receive ≈20.78 YES on 'BTC > $56,000'. Each YES pays 1 mUSDC if the market resolves YES — 20.78 mUSDC back. If it resolves NO they are worth 0 and you lose the 10 mUSDC."* Selling and flipping get their own sentences. |
+| **D56** | "It just fails, no transaction detail" | Every on-chain action (swap, LP deposit, claim, market creation) now opens a **plain-English receipt** on completion: what you paid, what you received, what the position is worth at expiry, fee, pool price, the signature, and a **View on Solscan** button. No jargon-only rows. |
+| **D57** | Same timeout, but on LP deposit / claim / market creation | Reconciliation was only wired to the swap. `settleTxFailure()` is now shared by all four actions: signature → `getSignatureStatuses` (60 s) → *landed* / *submitted* / *rejected*, each with its own receipt and copy. |
+| **D58** | Receipt labels read `usdcToYes (10)` | Receipts and Portfolio rows now read **"Bought 20.78 YES · paid 10 mUSDC"**, **"Added 25 mUSDC of liquidity · 1.52% of the pool"**, **"Claimed winnings · swapped 1:1 into mUSDC"**. |
+
 ### Round 12 — "it succeeded but the app said it failed"
 
 | # | Finding | Fix |
