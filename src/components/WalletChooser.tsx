@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useWallet } from '@solana/wallet-adapter-react';
-import { AlertTriangle, Check, Copy, ExternalLink, Loader2, ShieldCheck, Smartphone, X } from 'lucide-react';
+import { AlertTriangle, Check, ChevronRight, Copy, Loader2, ShieldCheck, X } from 'lucide-react';
 import { HACKATHON_WALLET_NAME } from '@/lib/hackathonWalletAdapter';
 import { REOWN_WALLET_NAME } from '@/lib/reownWalletAdapter';
 import { isReownConfigured } from '@/lib/reownAppKit';
@@ -13,14 +13,7 @@ interface WalletChooserProps {
   onClose: () => void;
 }
 
-type WalletId =
-  | 'hackathon'
-  | 'reown'
-  | 'mwa'
-  | 'phantom'
-  | 'solflare'
-  | 'trust'
-  | 'tokenpocket';
+type WalletId = 'hackathon' | 'reown' | 'mwa' | 'phantom' | 'solflare';
 
 interface WalletOption {
   id: WalletId;
@@ -28,19 +21,20 @@ interface WalletOption {
   hint: string;
   adapterName?: string;
   glyph: string;
-  installUrl?: string;
-  /** Universal link per the wallet's own docs. */
-  deeplink?: (appUrl: string) => string;
 }
 
 /**
- * Phantom moved its universal links to phantom.com (phantom.app now lands on the
- * marketing page — that was the "it opens the Phantom website" bug).
- * https://docs.phantom.com/phantom-deeplinks/other-methods/browse
+ * Two ways to reach a wallet, and only two:
+ *  1. WalletConnect — the modal lists 600+ wallets and deep-links into the
+ *     installed one; the app opens, you approve, and you land back here signed
+ *     in. This is the only path that works from plain iOS Safari.
+ *  2. An injected provider — only exists inside a wallet's own in-app browser.
+ *     Those rows appear *only* when the provider is actually present.
+ *
+ * There is deliberately no "open Phantom in a browser" link any more:
+ * phantom.com/ul/browse navigates to Phantom's in-app browser, which is a
+ * different thing from authenticating and returning to this app.
  */
-const phantomBrowse = (appUrl: string) =>
-  `https://phantom.com/ul/browse/${encodeURIComponent(appUrl)}?ref=${encodeURIComponent(appUrl)}`;
-
 const OPTIONS: WalletOption[] = [
   {
     id: 'hackathon',
@@ -52,7 +46,7 @@ const OPTIONS: WalletOption[] = [
   {
     id: 'reown',
     label: 'WalletConnect',
-    hint: 'Phantom, Solflare, Backpack, 600+ wallets — scan or tap to open',
+    hint: 'Phantom, Solflare, Trust, Backpack — connect, sign, come back',
     adapterName: REOWN_WALLET_NAME,
     glyph: '🔗',
   },
@@ -66,39 +60,16 @@ const OPTIONS: WalletOption[] = [
   {
     id: 'phantom',
     label: 'Phantom',
-    hint: 'Opens inside Phantom, signed in',
+    hint: 'Detected in this browser — connects and signs right here',
     adapterName: 'Phantom',
     glyph: '👻',
-    installUrl: 'https://phantom.app/download',
-    deeplink: phantomBrowse,
   },
   {
     id: 'solflare',
     label: 'Solflare',
-    hint: 'Opens inside Solflare, signed in',
+    hint: 'Detected in this browser — connects and signs right here',
     adapterName: 'Solflare',
     glyph: '🔥',
-    installUrl: 'https://solflare.com/download',
-    deeplink: (appUrl) =>
-      `https://solflare.com/ul/v1/browse/${encodeURIComponent(appUrl)}?ref=${encodeURIComponent(appUrl)}`,
-  },
-  {
-    id: 'trust',
-    label: 'Trust Wallet',
-    hint: 'Solana support built in',
-    adapterName: 'Trust',
-    glyph: '🛡️',
-    installUrl: 'https://trustwallet.com/download',
-    deeplink: (appUrl) =>
-      `https://link.trustwallet.com/open_url?coin_id=501&url=${encodeURIComponent(appUrl)}`,
-  },
-  {
-    id: 'tokenpocket',
-    label: 'TokenPocket',
-    hint: 'Solana support built in',
-    adapterName: 'TokenPocket',
-    glyph: '💎',
-    installUrl: 'https://www.tokenpocket.pro/en/download/app',
   },
 ];
 
@@ -180,14 +151,7 @@ export function WalletChooser({ open, onClose }: WalletChooserProps) {
 
   if (!open) return null;
 
-  const appUrl =
-    typeof window !== 'undefined' ? window.location.origin + window.location.pathname : '';
-
   const handleSelect = (option: WalletOption) => {
-    const state = option.adapterName ? readiness.get(option.adapterName) : undefined;
-    const canConnectInPage =
-      option.id === 'hackathon' || option.id === 'mwa' || state === 'Installed' || state === 'Loadable';
-
     setError(null);
     attemptedRef.current = true;
 
@@ -210,55 +174,37 @@ export function WalletChooser({ open, onClose }: WalletChooserProps) {
       return;
     }
 
-    if (canConnectInPage && option.adapterName) {
-      setBusy(option.id);
-      select(option.adapterName as never);
-      // wallet-adapter only auto-connects on some paths; if the provider has not
-      // started after a beat, drive the (now selected) adapter ourselves.
-      setTimeout(() => {
-        if (!connectedRef.current && !connectingRef.current && option.adapterName === 'Hackathon Wallet') {
-          void connect().catch(() => undefined);
-        } else if (!connectedRef.current && !connectingRef.current && option.adapterName === 'Mobile Wallet Adapter') {
-          void connect().catch(() => undefined);
-        }
-      }, 1200);
-      clearTimer();
-      timeoutRef.current = setTimeout(() => {
-        setBusy(null);
-        setError(
-          option.id === 'hackathon'
-            ? 'The demo wallet did not open. Reload the page and try again.'
-            : `${option.label} did not respond. Use “Open in ${option.label}” below, or the Hackathon Wallet.`
-        );
-      }, 9000);
-      return;
-    }
+    if (!option.adapterName) return;
 
-    // Injected provider missing on a phone → open the wallet's own app.
-    if (isMobile && option.deeplink) {
-      window.location.href = option.deeplink(appUrl);
-      return;
-    }
-
-    if (option.installUrl) {
-      window.open(option.installUrl, '_blank', 'noopener,noreferrer');
+    setBusy(option.id);
+    select(option.adapterName as never);
+    // wallet-adapter only auto-connects on some paths; if the provider has not
+    // started after a beat, drive the (now selected) adapter ourselves.
+    setTimeout(() => {
+      const name = option.adapterName;
+      if (!connectedRef.current && !connectingRef.current && walletRef.current?.adapter.name === name) {
+        void connect().catch(() => undefined);
+      }
+    }, 1200);
+    clearTimer();
+    timeoutRef.current = setTimeout(() => {
+      setBusy(null);
       setError(
-        isMobile
-          ? `${option.label} is not installed. Install it, then open this page inside the ${option.label} browser.`
-          : `${option.label} extension not detected. Install it, then reload this page.`
+        option.id === 'hackathon'
+          ? 'The demo wallet did not open. Reload the page and try again.'
+          : `${option.label} did not respond. Try WalletConnect instead.`
       );
-    }
+    }, 9000);
   };
 
-  // Only surface a wallet we can actually reach: injected here, or a verified
-  // universal link. TokenPocket/Trust deeplinks are unreliable (Trust returns
-  // "deeplink failed"), so they appear only when the app injects its provider.
+  // Only surface what we can actually reach: WalletConnect, the built-in demo
+  // wallet, and providers genuinely injected into this page (in-app browsers).
+  // No universal links, no install-your-wallet detours.
   const visible = OPTIONS.filter((o) => {
-    // WalletConnect needs a Reown project id at build time.
     if (o.id === 'reown') return isReownConfigured();
     if (o.id === 'mwa') return readiness.has('Mobile Wallet Adapter');
-    if (o.id === 'trust' || o.id === 'tokenpocket') return readiness.has(o.adapterName ?? '');
-    return true;
+    if (o.id === 'hackathon') return true;
+    return readiness.has(o.adapterName ?? '');
   });
 
   if (!mounted) return null;
@@ -282,8 +228,8 @@ export function WalletChooser({ open, onClose }: WalletChooserProps) {
             <h2 className="text-sm font-bold text-white">Connect a wallet</h2>
             <p className="mt-0.5 text-[11px] leading-snug text-slate-400">
               {isMobile
-                ? 'Hackathon Wallet works instantly. Other wallets open their app.'
-                : 'Pick a browser wallet, or use the built-in Devnet wallet.'}
+                ? 'WalletConnect reaches any wallet app. Hackathon Wallet needs nothing at all.'
+                : 'WalletConnect, a browser wallet, or the built-in Devnet wallet.'}
             </p>
           </div>
           <button
@@ -388,23 +334,12 @@ export function WalletChooser({ open, onClose }: WalletChooserProps) {
                       <Loader2 className="h-4 w-4 animate-spin" />
                     ) : isActive ? (
                       <Check className="h-4 w-4 text-[#14F195]" />
-                    ) : isMobile && !installed ? (
-                      <Smartphone className="h-4 w-4" />
                     ) : (
-                      <ExternalLink className="h-3.5 w-3.5" />
+                      <ChevronRight className="h-4 w-4" />
                     )}
                   </span>
                 </button>
 
-                {/* Explicit escape hatch: the docs require a real user click on the universal link. */}
-                {isMobile && option.deeplink && !installed && (
-                  <a
-                    href={option.deeplink(appUrl)}
-                    className="block border-t border-white/5 px-3 py-1.5 text-right font-mono text-[10px] text-[#00F0FF]"
-                  >
-                    Open in {option.label} app →
-                  </a>
-                )}
               </div>
             );
           })}
@@ -412,10 +347,13 @@ export function WalletChooser({ open, onClose }: WalletChooserProps) {
 
         <p className="mt-3 flex items-start gap-1.5 rounded-lg border border-white/10 bg-white/[0.03] p-2 text-[10px] leading-snug text-slate-400">
           <ShieldCheck className="mt-0.5 h-3 w-3 shrink-0 text-[#14F195]" />
-          Devnet only. The Hackathon Wallet holds test SOL to click through the flow — never send real funds to it.
-          <br />
-          TokenPocket / Trust only inject a provider inside their own in-app browser — open this site from the wallet's
-          DApp tab if you want to sign with one of them.
+          <span>
+            Devnet only. The Hackathon Wallet holds test SOL to click through the flow — never send real funds to it.
+            <br />
+            WalletConnect is the path for any wallet that isn&apos;t installed in this browser: pick it, choose your
+            wallet, approve, and you come back here signed in. Phantom / Solflare rows appear only inside their own
+            in-app browser.
+          </span>
         </p>
       </div>
     </div>

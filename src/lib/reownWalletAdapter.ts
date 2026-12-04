@@ -24,6 +24,33 @@ import {
 
 export const REOWN_WALLET_NAME = 'WalletConnect' as WalletName<'WalletConnect'>;
 
+/**
+ * WalletConnect keeps its pairing in localStorage. Without wiping it, a
+ * disconnect + reconnect resumes the *previous* session, so the modal never
+ * shows the wallet list again and a different wallet can't be tested.
+ */
+function clearWalletConnectStorage() {
+  try {
+    const doomed: string[] = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (!key) continue;
+      if (
+        key.startsWith('wc@') ||
+        key.startsWith('@appkit') ||
+        key.startsWith('@w3m') ||
+        key.startsWith('wagmi') ||
+        key.startsWith('W3M')
+      ) {
+        doomed.push(key);
+      }
+    }
+    doomed.forEach((key) => localStorage.removeItem(key));
+  } catch {
+    // Storage can be unavailable (private mode) — nothing to clear then.
+  }
+}
+
 type TxOrVersioned = Transaction | VersionedTransaction;
 
 /**
@@ -79,11 +106,15 @@ export class ReownWalletAdapter extends BaseWalletAdapter<'WalletConnect'> {
       }
 
       await new Promise<void>((resolve, reject) => {
+        // Long enough to scan a QR and approve in the wallet app, short enough
+        // that a stalled session can't leave the header spinning for minutes.
         const timer = setTimeout(() => {
           this._unsubscribe?.();
           this._unsubscribe = null;
-          reject(new WalletError('WalletConnect connection timed out.'));
-        }, 240_000);
+          reject(
+            new WalletError('WalletConnect did not answer. Close the wallet and try again.')
+          );
+        }, 75_000);
 
         this._unsubscribe = kit.subscribeAccount((account) => {
           if (account.isConnected && account.address) {
@@ -136,6 +167,9 @@ export class ReownWalletAdapter extends BaseWalletAdapter<'WalletConnect'> {
     } catch {
       // Nothing paired yet — disconnect is still a success from the UI's view.
     }
+    // Always drop the stored pairing so the next connect starts from the wallet
+    // list instead of silently resuming the old session.
+    clearWalletConnectStorage();
     this.emit('disconnect');
   }
 

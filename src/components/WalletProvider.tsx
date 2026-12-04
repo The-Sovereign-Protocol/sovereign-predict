@@ -3,12 +3,7 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { ConnectionProvider, WalletProvider } from '@solana/wallet-adapter-react';
 import { WalletModalProvider } from '@solana/wallet-adapter-react-ui';
-import {
-  PhantomWalletAdapter,
-  SolflareWalletAdapter,
-  TokenPocketWalletAdapter,
-  TrustWalletAdapter,
-} from '@solana/wallet-adapter-wallets';
+import { PhantomWalletAdapter, SolflareWalletAdapter } from '@solana/wallet-adapter-wallets';
 import { HackathonWalletAdapter } from '@/lib/hackathonWalletAdapter';
 import { ReownWalletAdapter } from '@/lib/reownWalletAdapter';
 import { ClusterMode, RPC_ENDPOINTS } from '@/lib/constants';
@@ -52,10 +47,12 @@ export function SolanaWalletProvider({ children }: { children: React.ReactNode }
       // WalletConnect via Reown AppKit: the only path that reaches a wallet app
       // from plain iOS Safari without the wallet being installed/injected.
       new ReownWalletAdapter(),
+      // Injected-provider wallets: these only ever appear in the chooser when
+      // the browser actually injects them (i.e. inside the wallet's own
+      // in-app browser). Plain Safari/Mobile Safari reaches every wallet
+      // through WalletConnect above.
       new PhantomWalletAdapter(),
       new SolflareWalletAdapter(),
-      new TrustWalletAdapter(),
-      new TokenPocketWalletAdapter(),
     ],
     []
   );

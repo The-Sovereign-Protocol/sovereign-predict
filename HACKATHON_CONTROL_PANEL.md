@@ -254,6 +254,17 @@ Reported after testing **https://sovereign-predict-iota.vercel.app** on iOS Safa
 
 Round 6 root cause of the whole wallet saga: a wallet-adapter-only integration is invisible to iOS Safari, which injects nothing. WalletConnect is the only transport that works there — the deep-link-per-wallet approach tried in rounds 2–5 could never cover wallets the user hasn't installed.
 
+
+### Round 7 — wallet surface reduced to what actually works
+
+| # | Symptom | Cause | Fix |
+| --- | --- | --- | --- |
+| **D33** | Disconnect WalletConnect → tap Phantom → Phantom's in-app browser opens on "something else" | The Phantom row used `phantom.com/ul/browse`, which **opens Phantom as a browser**, not an authenticate-sign-return round trip | Phantom/Solflare rows no longer carry any universal link. They render **only when the provider is injected into this page** (in-app browser). Everywhere else, the flow is: WalletConnect → pick wallet → approve → return signed in. |
+| **D34** | Disconnect Phantom → WalletConnect spins and never shows the wallet list again | WalletConnect persists its pairing in `localStorage` (`wc@2:*`, `@appkit*`), so the next connect **resumed the old session** instead of starting a fresh handshake | `ReownWalletAdapter.disconnect()` now clears the stored pairing after `kit.disconnect('solana')`, and the connect wait was cut from 240 s to 75 s so a stalled session can't leave the header spinning. |
+| **D35** | Trust / TokenPocket rows were dead ends | No reachable public universal link; TokenPocket bounced to its website, Trust returned `deeplink failed` | Both removed from the chooser **and** from the adapter list. Trust is reachable through WalletConnect (verified on device). |
+
+The two-ways-to-connect rule, written down so it doesn't drift again: **(1) WalletConnect** = wallet authentication, sign, return to the app — works from any browser; **(2) injected provider** = only inside that wallet's own browser. There is no third "open the wallet as a browser" path.
+
 **Answer on the prefilled wallet:** yes — but not hard-coded in the repo (public GitHub + it would be drained instantly).
 Design: the key lives in a Vercel **sensitive env var** (`DEMO_WALLET_SECRET_KEY`); `/api/demo/wallet` hands it to the client only so the
 one-tap "Hackathon Wallet" can sign locally. Devnet only, never mainnet funds.
