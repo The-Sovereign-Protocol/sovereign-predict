@@ -7,8 +7,7 @@ import {
   createTransferInstruction,
   getAssociatedTokenAddressSync,
 } from '@solana/spl-token';
-import bs58 from 'bs58';
-import { ArrowUpRight, Check, Copy, KeyRound, Loader2, RefreshCw, Send, Wallet } from 'lucide-react';
+import { ArrowUpRight, Check, Copy, Loader2, RefreshCw, Send, Wallet } from 'lucide-react';
 import { resolveTradingSigner } from '@/lib/pmAmmBurner';
 import { solscanAccount, solscanTx } from '@/lib/explorer';
 import { confirmSignatureOutcome } from '@/lib/txStatus';
@@ -36,8 +35,6 @@ export function DevnetWalletPanel() {
   const [source, setSource] = useState<'server-key' | 'local-key' | 'fresh' | null>(null);
   const [assets, setAssets] = useState<Asset[]>([]);
   const [loading, setLoading] = useState(false);
-  const [revealSecret, setRevealSecret] = useState(false);
-  const [revealAcknowledged, setRevealAcknowledged] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
 
   const [sendMint, setSendMint] = useState<string>('SOL');
@@ -205,7 +202,6 @@ export function DevnetWalletPanel() {
 
   const address = keypair?.publicKey.toBase58() ?? '';
   const solBalance = assets.find((a) => a.mint === 'SOL')?.amount ?? 0;
-  const secretB58 = revealSecret && keypair ? bs58.encode(keypair.secretKey) : null;
 
   return (
     <div className="glass-card rounded-2xl p-4">
@@ -337,74 +333,6 @@ export function DevnetWalletPanel() {
         </p>
       </div>
 
-      {/* Key export */}
-      <div className="mt-3 rounded-xl border border-amber-400/25 bg-amber-400/[0.06] p-3">
-        <div className="flex items-center justify-between gap-2">
-          <p className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-amber-300">
-            <KeyRound className="h-3 w-3" /> Backup key
-          </p>
-          <button
-            type="button"
-            onClick={() => {
-              if (revealSecret) {
-                setRevealSecret(false);
-                return;
-              }
-              if (!revealAcknowledged) {
-                toast.info(
-                  'Confirm first',
-                  'Tick the box below: this key can move the devnet funds and anyone using this site can sign with it.'
-                );
-                return;
-              }
-              setRevealSecret(true);
-            }}
-            className="rounded-lg border border-amber-400/40 px-2 py-1 font-mono text-[10px] font-bold text-amber-200 active:scale-95"
-          >
-            {revealSecret ? 'Hide' : 'Reveal'}
-          </button>
-        </div>
-        {revealSecret ? (
-          <>
-            <code className="mt-2 block break-all rounded-lg bg-black/50 p-2 font-mono text-[10px] leading-relaxed text-amber-100">
-              {secretB58 ?? 'Unavailable'}
-            </code>
-            <div className="mt-1.5 flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => secretB58 && void copy(secretB58, 'secret')}
-                className="inline-flex items-center gap-1 rounded-lg border border-amber-400/40 px-2 py-1 font-mono text-[10px] text-amber-100 active:scale-95"
-              >
-                {copied === 'secret' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />} Copy
-              </button>
-
-            </div>
-            <p className="mt-1.5 text-[10px] leading-snug text-amber-200/80">
-              This wallet is a raw 64-byte keypair, not a seed phrase — there is no recovery-word
-              list to write down. Import it into Phantom as a private key (base58) to hold it in a
-              real wallet, and use a burn-only key for anything public.
-            </p>
-          </>
-        ) : (
-          <>
-            <label className="mt-2 flex items-start gap-2 font-mono text-[10px] leading-snug text-amber-200/90">
-              <input
-                type="checkbox"
-                checked={revealAcknowledged}
-                onChange={(e) => setRevealAcknowledged(e.target.checked)}
-                className="mt-0.5 h-3 w-3 shrink-0 accent-amber-400"
-              />
-              <span>
-                I understand this key can move the {solBalance.toFixed(3)} SOL and any mUSDC in this
-                wallet, and that it is a public devnet demo key.
-              </span>
-            </label>
-            <p className="mt-1 text-[10px] leading-snug text-amber-200/70">
-              Never funded on mainnet. There is no seed phrase — this is a raw keypair.
-            </p>
-          </>
-        )}
-      </div>
     </div>
   );
 }

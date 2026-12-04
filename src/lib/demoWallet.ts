@@ -87,9 +87,26 @@ export function forgetDemoWallet() {
  *  2. a keypair this browser already used
  *  3. a brand-new one (the app can still top it up from the Devnet faucet)
  */
+const JUDGE_TOKEN_KEY = 'sp-judge-token';
+
+/** Reads ?judge=… once, remembers it for the tab, and forwards it to the API. */
+function judgeToken(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    const fromUrl = new URLSearchParams(window.location.search).get('judge');
+    if (fromUrl) window.sessionStorage.setItem(JUDGE_TOKEN_KEY, fromUrl);
+    return fromUrl ?? window.sessionStorage.getItem(JUDGE_TOKEN_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
 export async function loadDemoKeypair(): Promise<{ keypair: Keypair; source: DemoWalletInfo['source'] }> {
   try {
-    const res = await fetch('/api/demo/wallet', { cache: 'no-store' });
+    const token = judgeToken();
+    const res = await fetch(`/api/demo/wallet${token ? `?t=${encodeURIComponent(token)}` : ''}`, {
+      cache: 'no-store',
+    });
     if (res.ok) {
       const data = (await res.json()) as { enabled?: boolean; secretKey?: string };
       if (data.enabled && data.secretKey) {

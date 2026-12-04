@@ -728,6 +728,9 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       }
 
       const done = describeSwap(direction, Number(amountInput), quotePreview.outHuman, selectedMarket.decoded.name);
+      // Persist the fill BEFORE anything else can throw: this is what the
+      // Portfolio history reads, and a successful swap must always appear there.
+      pushReceipt(done.label, String(sig), { kind: 'swap', marketName: selectedMarket.decoded.name });
       pushStatus({ kind: 'ok', text: `${done.title} — confirmed in ${(confirmedMs / 1000).toFixed(2)}s.`, sig: String(sig) });
       showReceipt(
         done.title,

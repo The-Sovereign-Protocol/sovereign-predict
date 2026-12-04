@@ -285,6 +285,15 @@ The two-ways-to-connect rule, written down so it doesn't drift again: **(1) Wall
 | **D42** | Portfolio transaction history must prove a trade is real | `TradeRecordEntry` gained `signature` + `cluster`. On-chain pm-AMM fills now write a row tagged **`pm-AMM Devnet`** with a clickable signature; everything that never touched the chain is explicitly tagged **"paper · not on-chain"** — the two can no longer be confused. The right-rail trade record in the terminal shows the same tag. |
 
 
+### Round 18 — two defects, verified before shipping
+
+| # | Defect | Why it happened | Verified fix |
+| --- | --- | --- | --- |
+| **D73** | A swap confirmed on Solscan but never appeared in Portfolio history | The success path had **no `pushReceipt` call**. It was deleted when the "submitted" toast was added and never restored, so only *timed-out* swaps wrote a ledger row — the exact inverse of what should happen. | `pushReceipt(done.label, sig, {kind:'swap'})` now runs **before** any other work in the success path. Grep proof: 6 call sites — swap success, late-landed, unconfirmed, LP, create, claim. |
+| **D74** | The portfolio exposed a downloadable private key | Reveal + Save shipped as conveniences | The entire Backup-key block is **deleted** from `DevnetWalletPanel` (`grep -i "backup\|reveal\|secretKey"` → no matches). |
+| **D75** | "Anyone can drain the demo wallet" | `/api/demo/wallet` serves the secret so judges need no setup — by design, but it means any visitor can sign | Optional **judge-token gate**: set `DEMO_WALLET_ACCESS_TOKEN` in Vercel and the secret is only served to `?judge=<token>` links. Unset = unchanged behaviour, so the demo cannot break by forgetting it. |
+| **D76** | "Trade history doesn't show it" | Two different lists: the bottom-right **Trade Record** is paper fills; on-chain fills live in the **pm-AMM** card | Renamed to **On-chain trades (pm-AMM)** with "tap Proof to open Solscan", showing 8 rows, and the paper Trade Record now says *"paper fills · on-chain swaps are in Portfolio → On-chain trades"*. |
+
 ### Round 17 — the compute-budget answer
 
 | # | Evidence | Root cause | Fix |

@@ -386,16 +386,16 @@ export function PortfolioDashboard({
         </SectionCard>
 
         <SectionCard
-          title="pm-AMM Devnet"
-          subtitle="On-chain swaps, LP and market creation"
+          title="On-chain trades (pm-AMM)"
+          subtitle="Every verified devnet fill, newest first — tap Proof to open Solscan"
           engine="pmamm"
           onGo={onGoToEngine}
           actionLabel="Arena"
         >
           {pmAmmLedger.length === 0 ? (
-            <EmptyRow text="No on-chain activity yet. The arena gives you a burner wallet, faucet and paper fallback." />
+            <EmptyRow text="No on-chain fills yet. Swaps in the pm-AMM arena land here with their signature." />
           ) : (
-            pmAmmLedger.slice(0, 5).map((entry) => (
+            pmAmmLedger.slice(0, 8).map((entry) => (
               <div
                 key={entry.id}
                 className="rounded-xl border border-white/10 bg-black/30 p-2.5 font-mono text-[10px]"

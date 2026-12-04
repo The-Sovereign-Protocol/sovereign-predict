@@ -2854,6 +2854,9 @@ export function TradingTerminal() {
                   }`}
                 >
                   Trade Record ({tradeRecord.length})
+                  <span className="ml-2 font-mono text-[9px] font-normal text-slate-500">
+                    paper fills · on-chain swaps are in Portfolio → On-chain trades
+                  </span>
                 </button>
               </div>
               <button
