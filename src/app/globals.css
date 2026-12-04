@@ -293,6 +293,61 @@ html[data-sp-surface='full-clay'] tbody tr:hover {
   }
 }
 
+/* ------------------------------------------------------------------ *
+ * iOS ergonomics (D19)
+ * Horizontal rails used to end flush against the viewport edge, so a
+ * pan/pinch near the left edge was claimed by Safari's back-swipe. Keep
+ * overscroll inside the app and stop rubber-band pull-to-refresh.
+ * ------------------------------------------------------------------ */
+html,
+body {
+  overscroll-behavior-y: none;
+}
+
+.sp-rail,
+.no-scrollbar {
+  overscroll-behavior-x: contain;
+}
+
+@media (max-width: 1023px) {
+  body {
+    overscroll-behavior-x: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  /* Buttons/links: no double-tap zoom, but pinch-zoom still allowed */
+  button,
+  a,
+  [role='button'] {
+    touch-action: manipulation;
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * Phone readability (D16)
+ * 9–11 px micro-labels were legible on a 1440 px monitor and unreadable
+ * in the hand. Nudge the smallest tiers up on narrow screens only.
+ * ------------------------------------------------------------------ */
+@media (max-width: 639px) {
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+  .text-\[9px\] {
+    font-size: 10.5px;
+    line-height: 1.35;
+  }
+  .text-\[10px\] {
+    font-size: 11.5px;
+    line-height: 1.35;
+  }
+  .text-\[11px\] {
+    font-size: 12.5px;
+    line-height: 1.4;
+  }
+  .text-\[10px\]\/\[13px\] {
+    font-size: 11.5px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;

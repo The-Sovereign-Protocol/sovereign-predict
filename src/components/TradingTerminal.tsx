@@ -367,6 +367,16 @@ export function TradingTerminal() {
   // Mobile trade sheet + bottom nav
   const [sheetOpen, setSheetOpen] = useState(false);
 
+  /** Phones get the slide-up sheet; desktop scrolls to its sticky ticket rail. */
+  const openTicketSheet = useCallback(() => {
+    if (typeof window !== 'undefined' && window.matchMedia('(min-width: 1024px)').matches) {
+      setSheetOpen(false);
+      document.getElementById('sp-ticket-rail')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
+    setSheetOpen(true);
+  }, []);
+
   // Judge demo quick start
   const [quickStartDismissed, setQuickStartDismissed] = useState(false);
   const [quickStartCompleted, setQuickStartCompleted] = useState(0);
@@ -781,7 +791,7 @@ export function TradingTerminal() {
       setSelectedAttentionId(created.id);
       return [created, ...prev];
     });
-    setSheetOpen(true);
+    openTicketSheet();
     setOrderFeedback(`Loaded $${ev.token.symbol} (${ev.score}/100) into the ticket.`);
   };
 
@@ -913,7 +923,7 @@ export function TradingTerminal() {
     }
 
     setQuickStartMark(3);
-    setSheetOpen(true);
+    openTicketSheet();
     setOrderFeedback(
       `Opened ${leverage}x ${perpDirection} $${activeAttentionMarket.ticker} ($${sizeUsd} USDC)${
         shieldedMode ? ' · Ephemeral Shielded Route' : ''
@@ -1179,7 +1189,7 @@ export function TradingTerminal() {
       setLeftTab('perps');
       setOrderMode('attention');
     }
-    setSheetOpen(true);
+    openTicketSheet();
   };
 
   const handleMobileNav = (key: MobileNavKey) => {
@@ -1296,7 +1306,7 @@ export function TradingTerminal() {
         setSelectedAttentionId(created.id);
       }
       setLinkedTokenMint(null);
-      setSheetOpen(true);
+      openTicketSheet();
     }
 
     setOrderMode('attention');
@@ -1341,7 +1351,7 @@ export function TradingTerminal() {
     setOrderMode('binary');
     setHeaderTab('binary');
     setLeftTab('binary');
-    setSheetOpen(true);
+    openTicketSheet();
   };
 
   const handleRadarSelect = (opp: RadarOpportunity) => {
@@ -1382,7 +1392,7 @@ export function TradingTerminal() {
       setQuickStartMark(1);
     } else if (step === 2) {
       setExitPlan({ ...getExitPreset('safe') });
-      setSheetOpen(true);
+      openTicketSheet();
       setQuickStartMark(2);
       setOrderFeedback(
         'Risk preview armed: stop-loss, break-even lock and a max-loss vs target bar are now live in the ticket.'
@@ -1543,7 +1553,7 @@ export function TradingTerminal() {
     if (!linkedBinary) return;
     setSelectedBinaryId(linkedBinary.binary.id);
     setOrderMode('binary');
-    setSheetOpen(true);
+    openTicketSheet();
     setOrderFeedback(`Switched to the binary contract for $${activeAttentionMarket.ticker}.`);
   };
 
@@ -1719,10 +1729,10 @@ export function TradingTerminal() {
           />
         </main>
       ) : (
-      <main className="mx-auto grid max-w-[1440px] grid-cols-1 gap-5 px-3 pb-28 pt-4 sm:px-6 sm:pt-6 lg:grid-cols-12 lg:pb-8">
+      <main className="mx-auto grid max-w-[1440px] grid-cols-1 gap-4 px-3 pb-32 pt-3 sm:gap-5 sm:px-6 sm:pt-6 lg:grid-cols-12 lg:pb-8">
         {/* DISCOVERY / MARKETS PANEL */}
         <section
-          className={`space-y-4 ${leftTab === 'pm_amm_arena' ? 'lg:col-span-12' : 'lg:col-span-7'}`}
+          className={`space-y-3 sm:space-y-4 ${leftTab === 'pm_amm_arena' ? 'lg:col-span-12' : 'lg:col-span-7'}`}
         >
           {/* Persistent Per-Tab Hero Banner Strip — 100% aligned with each tab */}
           {(() => {
@@ -2641,7 +2651,7 @@ export function TradingTerminal() {
 
         {/* STICKY ORDER EXECUTION BOX — hidden on pm-AMM (the arena owns its own on-chain ticket) */}
         {leftTab !== 'pm_amm_arena' && (
-        <aside className="hidden lg:col-span-5 lg:block">
+        <aside id="sp-ticket-rail" className="hidden scroll-mt-24 lg:col-span-5 lg:block">
           <div className="lg:sticky lg:top-[76px] space-y-4">
           <OrderTicketCard {...ticketProps} />
 
@@ -2853,6 +2863,16 @@ export function TradingTerminal() {
         onOpenTicket={openTicket}
         ticketOpen={sheetOpen}
       />
+
+      {/* Glossary stays reachable on phones now that the header nav is desktop-only */}
+      <footer className="mx-auto max-w-[1440px] px-3 pb-28 pt-1 text-center lg:px-6 lg:pb-6">
+        <a
+          href="/glossary"
+          className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.03] px-3 py-1.5 text-[11px] font-medium text-slate-400 transition hover:border-[#00F0FF]/40 hover:text-[#00F0FF]"
+        >
+          New to the jargon? Plain-English glossary →
+        </a>
+      </footer>
 
       {/* Deposit / Devnet Faucet Modal */}
       {showDepositModal && (

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 
 interface MobileTradeSheetProps {
@@ -14,10 +14,27 @@ interface MobileTradeSheetProps {
  * Bottom-sheet container for the order ticket on phones/tablets.
  * Desktop keeps the sticky right rail, so this is `lg:hidden` by design.
  */
+const DESKTOP_QUERY = '(min-width: 1024px)';
+
 export function MobileTradeSheet({ open, onClose, title = 'Trade ticket', children }: MobileTradeSheetProps) {
+  // Desktop has its own sticky ticket rail. Rendering the sheet there used to
+  // lock body scroll through a CSS-hidden overlay, which froze the whole page.
+  const [isDesktop, setIsDesktop] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia(DESKTOP_QUERY).matches
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = window.matchMedia(DESKTOP_QUERY);
+    const sync = () => setIsDesktop(mq.matches);
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
+
   // Lock body scroll + close on Escape while the sheet is up
   useEffect(() => {
-    if (!open) return;
+    if (!open || isDesktop) return;
     const previous = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     const onKey = (e: KeyboardEvent) => {
@@ -28,9 +45,9 @@ export function MobileTradeSheet({ open, onClose, title = 'Trade ticket', childr
       document.body.style.overflow = previous;
       document.removeEventListener('keydown', onKey);
     };
-  }, [open, onClose]);
+  }, [open, onClose, isDesktop]);
 
-  if (!open) return null;
+  if (!open || isDesktop) return null;
 
   return (
     <div className="fixed inset-0 z-[60] lg:hidden" role="dialog" aria-modal="true" aria-label={title}>

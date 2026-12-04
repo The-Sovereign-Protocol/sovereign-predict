@@ -3,7 +3,13 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { ConnectionProvider, WalletProvider } from '@solana/wallet-adapter-react';
 import { WalletModalProvider } from '@solana/wallet-adapter-react-ui';
-import { PhantomWalletAdapter, SolflareWalletAdapter } from '@solana/wallet-adapter-wallets';
+import {
+  PhantomWalletAdapter,
+  SolflareWalletAdapter,
+  TokenPocketWalletAdapter,
+  TrustWalletAdapter,
+} from '@solana/wallet-adapter-wallets';
+import { HackathonWalletAdapter } from '@/lib/hackathonWalletAdapter';
 import { ClusterMode, RPC_ENDPOINTS } from '@/lib/constants';
 import '@solana/wallet-adapter-react-ui/styles.css';
 
@@ -39,7 +45,14 @@ export function SolanaWalletProvider({ children }: { children: React.ReactNode }
   }, [cluster, origin]);
 
   const wallets = useMemo(
-    () => [new PhantomWalletAdapter(), new SolflareWalletAdapter()],
+    () => [
+      // Zero-install demo signer first so judges never hit a wallet wall.
+      new HackathonWalletAdapter(),
+      new PhantomWalletAdapter(),
+      new SolflareWalletAdapter(),
+      new TrustWalletAdapter(),
+      new TokenPocketWalletAdapter(),
+    ],
     []
   );
 

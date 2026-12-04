@@ -41,7 +41,7 @@ export function MobileBottomNav({
         <button
           type="button"
           onClick={onOpenTicket}
-          className="sp-safe-bottom-offset fixed right-3 z-40 inline-flex items-center gap-2 rounded-full border border-[#00F0FF]/45 bg-[#0B1020]/95 px-3.5 py-2 font-mono text-[11px] font-bold text-white shadow-[0_8px_26px_rgba(0,240,255,0.25)] backdrop-blur lg:hidden"
+          className="sp-safe-bottom-offset fixed left-1/2 z-40 inline-flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-2 rounded-full border border-[#00F0FF]/45 bg-[#0B1020]/95 px-3.5 py-2 font-mono text-[11px] font-bold text-white shadow-[0_8px_26px_rgba(0,240,255,0.25)] backdrop-blur lg:hidden"
           aria-label="Open trade ticket"
         >
           <Ticket className="h-3.5 w-3.5 text-[#00F0FF]" />

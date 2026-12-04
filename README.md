@@ -59,5 +59,12 @@ hover-only tooltips are now tap-to-open with viewport-safe placement on phones.
    - Ship with `vercel --prod` (or the Vercel dashboard **Deploy** button). Never re-enable `deploymentEnabled` without a reason.
    - Live production: **https://sovereign-predict-iota.vercel.app**
    - Set `SOLANA_DEVNET_RPC_URL` (Helius recommended) so the pm-AMM arena and Blink actions resolve pools reliably in production.
-4. **Lint Note:**
+4. **Judge wallet (optional, recommended for demos):**
+   - `DEMO_WALLET_SECRET_KEY` (Vercel type: **Sensitive**) = base58 secret key of a **Devnet-only** funded wallet; `DEMO_WALLET_PUBLIC_KEY` = its address.
+   - The connect sheet then offers one-tap **Hackathon Wallet** — no extension, no install. `/api/demo/wallet` serves the key to the browser so it can sign locally, so never put mainnet funds there.
+   - Without the variable the app still works: it generates a local burner and the arena faucet tops it up.
+   - Mobile wallet deep links are built in (Phantom, Solflare, Trust universal links; TokenPocket via injected provider).
+5. **Wallet providers:** Phantom, Solflare, Trust, TokenPocket + the built-in Hackathon Wallet (`src/lib/hackathonWalletAdapter.ts`).
+   On phones the chooser opens the wallet app through its universal link instead of the marketing site.
+6. **Lint Note:**
    - Type-checking is verified via `npx tsc --noEmit`. ESLint (`next lint`) is not pre-configured with an `.eslintrc.json` file; `npm run build` compiles and validates TypeScript cleanly.

@@ -14,12 +14,12 @@
 | Overall progress | **~90 %** (Steps 1–4 built, Step 5 mostly done) |
 | Current phase | Phase 5 — polish / device QA |
 | Build gate | `npm run build` = **PASS** · `npx tsc --noEmit` = **PASS** |
-| Bundle | First Load JS `337 kB` (`/` route `146 kB`) |
+| Bundle | First Load JS `355 kB` (`/` route `148 kB`, +18 kB for the wallet adapters) |
 | Smoke tests | `/` 200 · `/glossary` 200 · `/api/actions/pm-amm` 200 (graceful) · `/api/rpc` 200 JSON |
 | **Live deploy** | **https://sovereign-predict-iota.vercel.app** — production `READY`, public (no auth wall) |
 | Deploy mode | **Manual only** (`vercel.json` → `git.deploymentEnabled: false`, project `createDeployments: disabled`) — pushes never spend a build |
 | Blockers | None blocking submission · real Devnet signing can only be verified on a networked host |
-| Next action | Open the live URL on your phone, record the 60 s demo, optional: add a Helius key as `SOLANA_DEVNET_RPC_URL` |
+| Next action | Redeploy with round-2 fixes, add `DEMO_WALLET_SECRET_KEY`, re-test on iPhone (swipe-back, nav, wallet) |
 
 **Legend:** ✅ done · 🟨 in progress · ⬜ todo · ⚠️ risk · ❌ failed/blocked · 🧪 needs device check
 
@@ -173,6 +173,48 @@
 > **Deploy discipline:** pushes never trigger a build (`vercel.json` + project setting). Ship with `vercel --prod`.
 > Because production was bootstrapped from the feature branch, merging the branch PR into `main` keeps the dashboard's
 > "Deploy from main" behaviour honest. Auto-deploy stays off either way.
+
+
+---
+
+## 6b. Round 2 — live-device feedback (in progress)
+
+Reported after testing **https://sovereign-predict-iota.vercel.app** on iOS Safari + desktop Chrome.
+
+| # | Symptom (your words) | Root cause found in code | Status |
+| --- | --- | --- | --- |
+| **D13** | Desktop Chrome **cannot scroll down** | `MobileTradeSheet` sets `document.body.style.overflow='hidden'` even when the sheet is CSS-hidden on desktop (`lg:hidden`). Any "Bet"/"Trade" tap on desktop opened it invisibly and froze the page until reload. | ✅ fixed |
+| **D14** | Phone: top nav row is **redundant** — same 5 destinations as the bottom bar | `HeaderBar` renders a second full tab row on phones (`order-3 w-full`) on top of `MobileBottomNav` | ✅ fixed |
+| **D15** | Phone: left/right space **unbalanced**, nav looks **overlapped on the right** | the floating "Trade ticket / PnL" pill is pinned `right-3` directly above the 4-tab bar and collides with the Portfolio tab; header controls + wallet button crowd the same row | ✅ fixed |
+| **D16** | Phone: panels feel **far apart**, detail text **tiny** | `text-[9px]`–`text-[11px]` micro-labels everywhere + `p-4/5` card padding on a 375 px screen | ✅ fixed |
+| **D17** | Wallet button opens **phantom.app website** instead of the installed app | wallet-adapter modal has no mobile universal link; only `PhantomWalletAdapter.url` (the marketing site) is used | ✅ fixed |
+| **D18** | Want **more wallet providers** + a **prefilled devnet "Hackathon Wallet"** for judges | only Phantom + Solflare adapters wired; `pmAmmBurner.ts` already has a browser keypair engine we can promote to a real adapter | ✅ built |
+| **D19** | iOS: accidental **swipe-back** while pinch-zooming / panning | horizontal rails (`sp-rail`, ticker) end flush to the viewport edge and propagate overscroll to Safari's history gesture | ✅ fixed |
+
+**Fixes landed (round 2)**
+
+| # | Fix |
+| --- | --- |
+| D13 | `MobileTradeSheet` now measures `(min-width:1024px)` and returns `null` there — the body-scroll lock can never fire on desktop. Desktop "Bet/Trade" taps smooth-scroll to the sticky ticket instead (`#sp-ticket-rail`). |
+| D14 | Header tab row is `hidden lg:flex`; phones/tablets use the bottom bar only. A footer glossary pill replaces the removed mobile nav link. |
+| D15 | Floating PnL/ticket pill is centred (`left-1/2 -translate-x-1/2`), so it no longer collides with the Portfolio tab; main gets `pb-32` clearance. |
+| D16 | Phone-only type bump (9/10/11 px → 10.5/11.5/12.5 px), tighter `gap-4`/`space-y-3` rhythm, `-webkit-text-size-adjust`. |
+| D17 | New `WalletChooser` with true universal links: Phantom `phantom.app/ul/browse/…`, Solflare `solflare.com/ul/v1/browse/…`, Trust `link.trustwallet.com/open_url?coin_id=501`. Installed wallets connect in-page; unknown ones show install. |
+| D18 | Adapters added: Trust, TokenPocket + a real **`HackathonWalletAdapter`** (full sign/signMessage/sendTransaction) backed by a persisted Devnet keypair, prefilled from `DEMO_WALLET_SECRET_KEY` when present. |
+| D19 | `overscroll-behavior-y:none` on html/body, `overscroll-behavior-x:contain` on every rail, `touch-action:manipulation` on controls — horizontal swipe no longer leaks into Safari history. |
+
+**Verified:** `npx tsc --noEmit` clean · `npm run build` clean (`/` 148 kB, first load **355 kB**, +18 kB from the new adapters) · `next start` smoke: `/` 200, `/glossary` 200, `/api/demo/wallet` 200 (`{"enabled":false,...}` until the key is set), `/api/actions/pm-amm` 200.
+
+**To switch the prefilled wallet on (2 minutes, you):**
+1. Vercel → project `sovereign-predict` → Settings → Environment Variables →
+   `DEMO_WALLET_SECRET_KEY` = base58 secret key of your funded Devnet wallet, type **Sensitive**, all environments.
+2. Optional `DEMO_WALLET_PUBLIC_KEY` = its address (shown in the UI before connecting).
+3. Redeploy once. The chooser's **Hackathon Wallet** row then loads that exact key — and because it shares storage with `pmAmmBurner`, the pm-AMM arena spends from the same funded wallet.
+4. Never fund it with mainnet SOL: `/api/demo/wallet` is public by design so the browser can sign.
+
+**Answer on the prefilled wallet:** yes — but not hard-coded in the repo (public GitHub + it would be drained instantly).
+Design: the key lives in a Vercel **sensitive env var** (`DEMO_WALLET_SECRET_KEY`); `/api/demo/wallet` hands it to the client only so the
+one-tap "Hackathon Wallet" can sign locally. Devnet only, never mainnet funds.
 
 ---
 

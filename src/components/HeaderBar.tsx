@@ -1,19 +1,10 @@
 'use client';
 
-import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { Bell, BookOpen, KeyRound, Plus, Shield } from 'lucide-react';
 import { OgPassStatus, hasOgAccess } from '@/lib/ogPass';
 
-const WalletMultiButtonDynamic = dynamic(
-  async () => (await import('@solana/wallet-adapter-react-ui')).WalletMultiButton,
-  {
-    ssr: false,
-    loading: () => (
-      <div className="h-9 w-24 animate-pulse rounded-xl border border-cyan-400/30 bg-white/5" />
-    ),
-  }
-);
+import { WalletButton } from './WalletButton';
 
 export type HeaderTab = 'screener' | 'binary' | 'perps' | 'pmamm' | 'portfolio';
 
@@ -80,7 +71,7 @@ export function HeaderBar({
           {/* Nav — own row on phones, inline from sm */}
           <nav
             aria-label="Sections"
-            className="no-scrollbar order-3 -mx-1 w-full overflow-x-auto px-1 sm:order-2 sm:mx-0 sm:w-auto sm:overflow-visible sm:px-0"
+            className="no-scrollbar order-3 hidden shrink-0 overflow-x-auto px-1 lg:order-2 lg:flex lg:w-auto lg:overflow-visible lg:px-0"
           >
             <div className="flex items-center gap-0.5">
               {tabs.map((tab) => (
@@ -164,9 +155,7 @@ export function HeaderBar({
               <span className="hidden xl:inline">{ogUnlocked ? 'OG Active' : 'OG Pass'}</span>
             </button>
 
-            <div className="scale-95 origin-right">
-              <WalletMultiButtonDynamic className="sp-wallet-btn" />
-            </div>
+            <WalletButton />
           </div>
         </div>
       </div>
