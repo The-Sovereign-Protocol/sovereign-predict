@@ -280,3 +280,89 @@ html[data-sp-surface='full-clay'] tbody tr:hover {
 .wallet-adapter-button-trigger:active {
   transform: scale(0.97);
 }
+
+/* ------------------------------------------------------------------ *
+ * Mobile / touch ergonomics
+ * iOS & Android Chrome repaint `background-attachment: fixed` on every
+ * scroll frame (visible stutter). Only pin the backdrop on desktop.
+ * ------------------------------------------------------------------ */
+@media (max-width: 1023px) {
+  .sp-hex-bg {
+    background-attachment: scroll;
+    background-position: center top;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .sp-sheet,
+  .sp-fade-in {
+    animation: none !important;
+  }
+}
+
+/* Bottom-sheet entrance (mobile trade ticket) */
+.sp-sheet {
+  animation: sp-sheet-up 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+@keyframes sp-sheet-up {
+  from {
+    transform: translateY(22px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+.sp-fade-in {
+  animation: sp-fade-in 180ms ease-out;
+}
+
+@keyframes sp-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* Safe-area aware bottom spacing for the floating mobile nav + pill */
+.sp-safe-bottom {
+  padding-bottom: max(env(safe-area-inset-bottom), 0px);
+}
+
+.sp-safe-bottom-offset {
+  bottom: calc(72px + env(safe-area-inset-bottom, 0px));
+}
+
+/* Horizontal chip rails on phones: swipe instead of wrapping into 3 rows */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.sp-rail {
+  display: flex;
+  overflow-x: auto;
+  scroll-snap-type: x proximity;
+  -webkit-overflow-scrolling: touch;
+}
+.sp-rail > * {
+  scroll-snap-align: start;
+  flex-shrink: 0;
+}
+
+/* Mobile readability: never let a long market name push a button off-screen */
+.sp-break {
+  overflow-wrap: anywhere;
+}

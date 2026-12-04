@@ -16,14 +16,19 @@ import {
 import { formatTimeRemaining, simulateLpDeposit } from '@pm-amm/sdk/math';
 import {
   Check,
+  Clock3,
   Coins,
   Copy,
   Droplets,
   ExternalLink,
   Layers,
   Plus,
+  PlayCircle,
   RefreshCw,
+  Share2,
+  ShieldAlert,
   Wallet,
+  X,
   Zap,
 } from 'lucide-react';
 import { SOVEREIGN_PREDICT_URL } from '@/lib/constants';
@@ -39,11 +44,19 @@ import {
 import {
   BurnerBalances,
   createKeypairClient,
+  ensureDevnetSol,
   fetchBurnerBalances,
   getOrCreateBurnerKeypair,
   requestDevnetFaucet,
   resetBurnerKeypair,
 } from '@/lib/pmAmmBurner';
+import { estimatePoolEconomics } from '@/lib/opportunityScanner';
+import { PmAmmPaperDesk } from './PmAmmPaperDesk';
+import {
+  appendPmAmmLedger,
+  publishPmAmmPools,
+  publishSelectedPool,
+} from '@/lib/pmAmmStore';
 
 interface LoadedMarket {
   publicKey: PublicKey;
@@ -56,6 +69,7 @@ interface TxReceipt {
   label: string;
   sig: string;
   ts: string;
+  simulated?: boolean;
 }
 
 interface UserMarketBalances {
@@ -85,7 +99,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
   const [faucetLoading, setFaucetLoading] = useState(false);
 
   const [markets, setMarkets] = useState<LoadedMarket[]>([]);
-  const [loadingMarkets, setLoadingMarkets] = useState(false);
+  const [loadingMarkets, setLoadingMarkets] = useState(true);
   const [selectedPda, setSelectedPda] = useState<string>('');
   const [marketFilter, setMarketFilter] = useState<'active' | 'all'>('active');
   const [searchQuery, setSearchQuery] = useState('');
@@ -107,6 +121,9 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
   const [statusNotice, setStatusNotice] = useState<{ kind: 'ok' | 'err'; text: string; sig?: string } | null>(null);
   const [receipts, setReceipts] = useState<TxReceipt[]>([]);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [paperMode, setPaperMode] = useState(false);
+  const [blinkOpen, setBlinkOpen] = useState(false);
+  const [shareNote, setShareNote] = useState<string | null>(null);
 
   const lastFetchRef = useRef<number>(0);
 
@@ -189,6 +206,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
           });
 
         setMarkets(decodedList);
+        publishPmAmmPools(decodedList.map((m) => m.decoded));
         if (decodedList.length > 0) {
           setSelectedPda((prev) =>
             prev && decodedList.some((m) => m.decoded.publicKey === prev)
@@ -266,6 +284,10 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
     void refreshSelectedPosition();
   }, [refreshSelectedPosition]);
 
+  useEffect(() => {
+    publishSelectedPool(selectedPda || null);
+  }, [selectedPda]);
+
   const quotePreview = useMemo(() => {
     if (!selectedMarket) return null;
     const amt = Number(amountInput);
@@ -296,11 +318,24 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
     );
   }, [selectedMarket, lpDepositInput]);
 
-  const pushReceipt = (label: string, sig: string) => {
+  const pushReceipt = (
+    label: string,
+    sig: string,
+    meta: { kind: 'swap' | 'lp' | 'create' | 'claim' | 'sim'; simulated?: boolean; marketName?: string } = {
+      kind: 'swap',
+    }
+  ) => {
     setReceipts((prev) => [
       { id: `${sig}-${Date.now()}`, label, sig, ts: new Date().toLocaleTimeString() },
       ...prev.slice(0, 9),
     ]);
+    appendPmAmmLedger({
+      kind: meta.kind,
+      label,
+      sig,
+      simulated: meta.simulated,
+      marketName: meta.marketName ?? selectedMarket?.decoded.name,
+    });
   };
 
   const formatSdkError = (err: unknown): string => {
@@ -347,19 +382,58 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
     }
   };
 
+  const pushPaperReceipt = (
+    label: string,
+    kind: 'swap' | 'lp' | 'create' | 'claim' | 'sim',
+    detail: string
+  ) => {
+    const fakeSig = `paper-${Date.now().toString(36)}`;
+    setReceipts((prev) => [
+      { id: fakeSig, label, sig: fakeSig, ts: new Date().toLocaleTimeString(), simulated: true },
+      ...prev.slice(0, 9),
+    ]);
+    appendPmAmmLedger({
+      kind,
+      label,
+      detail,
+      simulated: true,
+      marketName: selectedMarket?.decoded.name,
+    });
+    setStatusNotice({
+      kind: 'ok',
+      text: `Paper execution complete — ${detail}. Turn off Paper mode to settle this on Solana Devnet.`,
+    });
+  };
+
   const handleSwap = async () => {
     if (!selectedMarket || !quotePreview) return;
-    const client = getSigningClient();
-    if (!client) {
-      setStatusNotice({ kind: 'err', text: 'Connect Phantom/Solflare or switch to 1-Click Judge Demo Burner.' });
+    if (paperMode) {
+      pushPaperReceipt(
+        `${activeDirMeta.short} ${amountInput}`,
+        'swap',
+        `${quotePreview.outHuman.toFixed(3)} ${activeDirMeta.outUnit} quoted`
+      );
       return;
     }
-    if (balances.sol < 0.002) {
-      setStatusNotice({
-        kind: 'err',
-        text: 'Insufficient Devnet SOL for gas (~0.003 SOL needed). Claim faucet or drip from faucet.solana.com.',
-      });
+    const client = getSigningClient();
+    if (!client) {
+      setStatusNotice({ kind: 'err', text: 'Connect Phantom/Solflare or switch to the 1-Click Devnet burner.' });
       return;
+    }
+
+    // Zero-dead-end: try an in-app Devnet gas top-up before blocking the trade.
+    if (balances.sol < 0.002 && activePubkey) {
+      setTxPending('Top-up Devnet gas…');
+      const funded = await ensureDevnetSol(devnetConn, activePubkey);
+      await refreshBalances();
+      setTxPending(null);
+      if (!funded.ok) {
+        setStatusNotice({
+          kind: 'err',
+          text: `Devnet gas top-up unavailable (${funded.error ?? 'airdrop rate-limited'}). Turn on Paper mode to finish this swap instantly — no SOL required.`,
+        });
+        return;
+      }
     }
 
     setTxPending('Swapping on $PREDICT pm-AMM…');
@@ -385,17 +459,39 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
     if (!selectedMarket) return;
     const amt = Number(lpDepositInput);
     if (!Number.isFinite(amt) || amt <= 0) return;
+    if (paperMode) {
+      pushPaperReceipt(
+        `LP deposit $${amt}`,
+        'lp',
+        lpPreview ? `${lpPreview.poolSharePct.toFixed(2)}% pool share` : 'liquidity added'
+      );
+      return;
+    }
     const client = getSigningClient();
     if (!client) {
-      setStatusNotice({ kind: 'err', text: 'Connect wallet or activate Judge Demo Burner first.' });
+      setStatusNotice({ kind: 'err', text: 'Connect wallet or activate the Devnet burner first.' });
       return;
+    }
+
+    if (balances.sol < 0.002 && activePubkey) {
+      setTxPending('Top-up Devnet gas…');
+      const funded = await ensureDevnetSol(devnetConn, activePubkey);
+      await refreshBalances();
+      setTxPending(null);
+      if (!funded.ok) {
+        setStatusNotice({
+          kind: 'err',
+          text: `Gas top-up unavailable (${funded.error ?? 'rate-limited'}). Enable Paper mode to simulate this LP deposit.`,
+        });
+        return;
+      }
     }
 
     setTxPending('Depositing LP liquidity…');
     setStatusNotice(null);
     try {
       const sig = await client.send.depositLiquidity(selectedMarket.publicKey, amt);
-      pushReceipt(`LP Deposit ($${amt} mUSDC)`, sig);
+      pushReceipt(`LP Deposit ($${amt} mUSDC)`, sig, { kind: 'lp' });
       setStatusNotice({ kind: 'ok', text: `Deposited $${amt} mUSDC liquidity into pm-AMM pool!`, sig });
       await Promise.all([refreshMarkets(true), refreshBalances(), refreshSelectedPosition()]);
     } catch (err) {
@@ -422,12 +518,24 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       setStatusNotice({ kind: 'err', text: 'Enter a market question (1–62 chars).' });
       return;
     }
-    if (balances.sol < 0.04) {
-      setStatusNotice({
-        kind: 'err',
-        text: 'Creating a pm-AMM market requires ~0.045 Devnet SOL rent. Drip Devnet SOL to your active wallet via faucet.solana.com first (trading existing markets only costs ~0.002 SOL!).',
-      });
+    if (paperMode) {
+      pushPaperReceipt(`Create market: ${cleanName}`, 'create', 'rent-free simulated deployment');
+      setCreateOpen(false);
       return;
+    }
+
+    if (balances.sol < 0.04 && activePubkey) {
+      setTxPending('Top-up Devnet rent…');
+      const funded = await ensureDevnetSol(devnetConn, activePubkey, 0.05);
+      await refreshBalances();
+      setTxPending(null);
+      if (!funded.ok) {
+        setStatusNotice({
+          kind: 'err',
+          text: `Market rent needs ~0.045 Devnet SOL and the airdrop was unavailable (${funded.error ?? 'rate-limited'}). Enable Paper mode to preview a full deployment with zero setup.`,
+        });
+        return;
+      }
     }
 
     setTxPending('Deploying permissionless pm-AMM market…');
@@ -439,7 +547,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
         initialPriceBps,
         depositUsdc,
       });
-      pushReceipt(`Create Market: ${cleanName}`, res.signature);
+      pushReceipt(`Create Market: ${cleanName}`, res.signature, { kind: 'create' });
       setStatusNotice({
         kind: 'ok',
         text: `Live pm-AMM Market deployed on Devnet (${res.marketPda.slice(0, 6)}…)! You earn 1% of all USDC swap volume as creator.`,
@@ -457,12 +565,16 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
 
   const handleClaimWinnings = async () => {
     if (!selectedMarket) return;
+    if (paperMode) {
+      pushPaperReceipt('Claim winnings', 'claim', '1:1 mUSDC payout simulated');
+      return;
+    }
     const client = getSigningClient();
     if (!client) return;
     setTxPending('Claiming winning tokens…');
     try {
       const sig = await client.send.claimWinnings(selectedMarket.publicKey);
-      pushReceipt('Claim Winnings', sig);
+      pushReceipt('Claim Winnings', sig, { kind: 'claim' });
       setStatusNotice({ kind: 'ok', text: 'Claimed 1:1 mUSDC payout for winning shares!', sig });
       await Promise.all([refreshBalances(), refreshSelectedPosition()]);
     } catch (err) {
@@ -489,6 +601,25 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
     [markets]
   );
 
+  const poolEconomics = useMemo(
+    () => (selectedMarket ? estimatePoolEconomics(selectedMarket.decoded) : null),
+    [selectedMarket]
+  );
+
+  const shareText = (label: string, sig: string) =>
+    `Sovereign Predict · $PREDICT pm-AMM on Solana Devnet\n${label}\n${sig.startsWith('paper') ? 'Paper execution (simulated)' : `https://solscan.io/tx/${sig}?cluster=devnet`}`;
+
+  const handleShare = async (label: string, sig: string) => {
+    try {
+      await navigator.clipboard.writeText(shareText(label, sig));
+      setShareNote('Shareable receipt copied to clipboard');
+      setTimeout(() => setShareNote(null), 2200);
+    } catch {
+      setShareNote('Clipboard blocked — long-press the receipt to copy');
+      setTimeout(() => setShareNote(null), 2600);
+    }
+  };
+
   const activeDirMeta = SWAP_DIRECTIONS.find((d) => d.id === direction) ?? SWAP_DIRECTIONS[0];
 
   return (
@@ -506,7 +637,30 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
               </span>
             </div>
 
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setPaperMode((v) => !v)}
+                title="Run the full arena flow without SOL, RPC or a wallet"
+                className={`clay-pill inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 font-mono text-[11px] font-bold transition ${
+                  paperMode
+                    ? 'border-[#00F0FF]/70 text-[#00F0FF]'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <PlayCircle className="h-3.5 w-3.5" />
+                Paper {paperMode ? 'ON' : 'OFF'}
+              </button>
+              <button
+                type="button"
+                disabled={!selectedMarket}
+                onClick={() => setBlinkOpen(true)}
+                title="Preview the Solana Blink card for this market"
+                className="clay-pill inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 font-mono text-[11px] font-bold text-slate-200 disabled:opacity-40"
+              >
+                <Zap className="h-3.5 w-3.5 text-[#B829EA]" />
+                Blink preview
+              </button>
               <button
                 type="button"
                 onClick={() => setCreateOpen(true)}
@@ -560,6 +714,17 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
           </div>
         </div>
       </div>
+
+      {paperMode && (
+        <div className="flex items-start gap-2 rounded-2xl border border-[#00F0FF]/35 bg-[#00F0FF]/[0.07] px-4 py-2.5">
+          <PlayCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#00F0FF]" />
+          <p className="text-[11px] leading-relaxed text-slate-200">
+            <strong className="text-white">Paper mode is on.</strong> Every swap, LP deposit and market
+            deployment below completes instantly with a simulated receipt, using the same pm-AMM quote
+            maths. Turn it off to settle for real on Solana Devnet.
+          </p>
+        </div>
+      )}
 
       {/* Zero-Friction Burner / Wallet & Faucet Bar */}
       <div className="glass-card flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4">
@@ -655,10 +820,19 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
         </div>
       )}
 
-      {/* Main Grid: Markets List + Execution Ticket */}
+      {/* Main Grid: Markets List + Execution Ticket.
+          When the Devnet program is unreachable we swap in the paper desk so a
+          judge can always complete the full flow instead of staring at an empty list. */}
+      {!loadingMarkets && markets.length === 0 ? (
+        <PmAmmPaperDesk
+          retrying={loadingMarkets}
+          onRetry={() => void refreshMarkets(true)}
+          onReceipt={(label, kind, detail) => pushPaperReceipt(label, kind, detail)}
+        />
+      ) : (
       <div className="grid gap-6 lg:grid-cols-12">
         {/* Left: Live On-Chain Markets */}
-        <div className="space-y-3 lg:col-span-7">
+        <div className="order-2 space-y-3 lg:order-1 lg:col-span-7">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <button
@@ -777,8 +951,8 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
           )}
         </div>
 
-        {/* Right: On-Chain Execution Panel */}
-        <div className="space-y-4 lg:col-span-5">
+        {/* Right: On-Chain Execution Panel (first on phones so judges land on the ticket) */}
+        <div className="order-1 space-y-4 lg:order-2 lg:col-span-5">
           {selectedMarket ? (
             <div className="glass-card rounded-3xl p-5">
               <div className="flex items-start justify-between gap-2">
@@ -815,6 +989,46 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
                   <span className="block text-[10px] text-slate-400">LP Shares</span>
                   <strong className="text-[#B829EA]">{userPos.lpShares.toFixed(2)}</strong>
                 </div>
+              </div>
+
+              {/* Time-decay / L_eff risk meter */}
+              <div className="mt-3 rounded-2xl border border-white/10 bg-black/35 p-3">
+                <div className="mb-1 flex items-center justify-between font-mono text-[10px]">
+                  <span className="inline-flex items-center gap-1 text-slate-400">
+                    <Clock3 className="h-3 w-3" />
+                    Time-decay risk · L_eff ∝ √(T−t)
+                  </span>
+                  <span
+                    className={
+                      selectedMarket.decoded.remainingSecs / 3600 < 6
+                        ? 'font-bold text-amber-300'
+                        : 'text-slate-300'
+                    }
+                  >
+                    {formatTimeRemaining(selectedMarket.decoded.endTs)}
+                  </span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                  <div
+                    className={`h-full ${
+                      selectedMarket.decoded.remainingSecs / 3600 < 6
+                        ? 'bg-amber-400'
+                        : 'bg-[#14F195]'
+                    }`}
+                    style={{
+                      width: `${Math.max(
+                        4,
+                        Math.min(100, 100 - (selectedMarket.decoded.remainingSecs / 3600) * 6)
+                      )}%`,
+                    }}
+                  />
+                </div>
+                {selectedMarket.decoded.remainingSecs / 3600 < 6 && (
+                  <p className="mt-1 text-[10px] leading-snug text-amber-300">
+                    Under 6 hours left: pool depth contracts fast. Quotes move more per trade — expect
+                    extra slippage or provide liquidity for the final fee burst.
+                  </p>
+                )}
               </div>
 
               {/* Direction Picker */}
@@ -937,9 +1151,56 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
                     Share: {lpPreview.poolSharePct.toFixed(2)}% · Est. Daily Yield: ${(lpPreview.estDailyYield / 1e6).toFixed(2)}/day
                   </p>
                 )}
+                {poolEconomics && (
+                  <div className="mt-2 rounded-xl border border-[#B829EA]/25 bg-[#B829EA]/[0.07] p-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#e5a8ff]">
+                        LP net expected value
+                      </span>
+                      <span
+                        className={`rounded-full border px-2 py-0.5 font-mono text-[9px] font-bold ${
+                          poolEconomics.isPositiveEv
+                            ? 'border-[#14F195]/50 bg-[#14F195]/15 text-[#14F195]'
+                            : 'border-rose-400/50 bg-rose-500/15 text-rose-300'
+                        }`}
+                      >
+                        {poolEconomics.isPositiveEv ? '+EV YIELD' : 'LVR DECAY RISK'}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 grid grid-cols-3 gap-2 font-mono text-[10px] tabular-nums">
+                      <div>
+                        <span className="block text-[9px] text-slate-400">Fees / day</span>
+                        <strong className="text-[#14F195]">
+                          ${poolEconomics.feeYieldDailyUsd.toFixed(2)}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="block text-[9px] text-slate-400">LVR / day</span>
+                        <strong className="text-rose-300">
+                          −${poolEconomics.lvrDailyUsd.toFixed(2)}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="block text-[9px] text-slate-400">Net / $100</span>
+                        <strong className={poolEconomics.isPositiveEv ? 'text-[#00F0FF]' : 'text-rose-300'}>
+                          {poolEconomics.netEvPer100Usd >= 0 ? '+' : '−'}$
+                          {Math.abs(poolEconomics.netEvPer100Usd).toFixed(2)}
+                        </strong>
+                      </div>
+                    </div>
+                    <p className="mt-1 text-[9px] leading-snug text-slate-400">
+                      Est. {poolEconomics.apyPct.toFixed(0)}% APY at 25% daily pool turnover, 2% swap
+                      fee. LVR is the pool&apos;s own expected loss-versus-rebalance.
+                    </p>
+                  </div>
+                )}
               </div>
             </div>
           ) : null}
+
+        </div>
+      </div>
+      )}
 
           {/* Recent On-Chain Receipts */}
           {receipts.length > 0 && (
@@ -949,24 +1210,140 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
               </span>
               <div className="space-y-1.5">
                 {receipts.map((r) => (
-                  <a
+                  <div
                     key={r.id}
-                    href={solscanTxUrl(r.sig, 'devnet')}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="flex items-center justify-between rounded-xl border border-white/10 bg-black/35 px-3 py-2 font-mono text-[11px] text-slate-200 hover:border-[#14F195]/40"
+                    className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-black/35 px-3 py-2 font-mono text-[11px] text-slate-200"
                   >
-                    <span>{r.label}</span>
-                    <span className="inline-flex items-center gap-1 text-[#14F195]">
-                      {r.ts} <ExternalLink className="h-3 w-3" />
+                    <span className="min-w-0 truncate">
+                      {r.label}
+                      {r.simulated && (
+                        <span className="ml-1.5 rounded bg-white/10 px-1 py-0.5 text-[8px] uppercase text-slate-300">
+                          paper
+                        </span>
+                      )}
                     </span>
-                  </a>
+                    <span className="flex shrink-0 items-center gap-1.5">
+                      <span className="text-[10px] text-slate-400">{r.ts}</span>
+                      <button
+                        type="button"
+                        onClick={() => void handleShare(r.label, r.sig)}
+                        title="Copy a shareable receipt"
+                        className="rounded border border-white/15 p-1 text-slate-300 hover:border-[#00F0FF]/50 hover:text-white"
+                      >
+                        <Share2 className="h-3 w-3" />
+                      </button>
+                      {!r.simulated && (
+                        <a
+                          href={solscanTxUrl(r.sig, 'devnet')}
+                          target="_blank"
+                          rel="noreferrer"
+                          aria-label="View on Solscan"
+                          className="rounded border border-[#14F195]/40 p-1 text-[#14F195]"
+                        >
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      )}
+                    </span>
+                  </div>
                 ))}
               </div>
             </div>
           )}
+
+
+
+      {shareNote && (
+        <div className="fixed inset-x-4 bottom-24 z-50 mx-auto max-w-sm rounded-xl border border-[#14F195]/45 bg-[#0B1A16] px-3 py-2 text-center font-mono text-[11px] font-bold text-[#14F195] shadow-2xl lg:bottom-6">
+          {shareNote}
         </div>
-      </div>
+      )}
+
+      {/* In-app Solana Blink preview */}
+      {blinkOpen && selectedMarket && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="glass-card w-full max-w-md rounded-3xl border border-[#B829EA]/35 bg-[#0B0A16] p-5">
+            <div className="flex items-center justify-between">
+              <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#e5a8ff]">
+                Solana Blink preview
+              </span>
+              <button
+                type="button"
+                onClick={() => setBlinkOpen(false)}
+                aria-label="Close Blink preview"
+                className="rounded-lg border border-white/15 p-1.5 text-slate-300"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-3 overflow-hidden rounded-2xl border border-white/10 bg-gradient-to-br from-[#161226] to-[#0B0A16]">
+              <div className="h-1.5 w-full bg-gradient-to-r from-[#14F195] to-[#00F0FF]" />
+              <div className="p-4">
+                <div className="flex items-center gap-2">
+                  <img
+                    src="/images/logo-icon.png"
+                    alt="Sovereign Predict"
+                    className="h-7 w-7 rounded-lg border border-white/15 object-cover"
+                  />
+                  <div>
+                    <p className="text-[11px] font-bold text-white">Sovereign Predict</p>
+                    <p className="font-mono text-[9px] text-slate-400">$PREDICT pm-AMM · Devnet</p>
+                  </div>
+                </div>
+                <h4 className="sp-break mt-2.5 text-sm font-bold leading-snug text-white">
+                  {selectedMarket.decoded.name}
+                </h4>
+                <div className="mt-2 grid grid-cols-2 gap-2 font-mono text-[11px]">
+                  <div className="rounded-lg border border-[#14F195]/35 bg-[#14F195]/10 px-2.5 py-2">
+                    <span className="block text-[9px] text-slate-400">YES</span>
+                    <strong className="text-[#14F195]">
+                      {(selectedMarket.decoded.yesPrice * 100).toFixed(1)}%
+                    </strong>
+                  </div>
+                  <div className="rounded-lg border border-rose-400/35 bg-rose-500/10 px-2.5 py-2">
+                    <span className="block text-[9px] text-slate-400">NO</span>
+                    <strong className="text-rose-300">
+                      {(selectedMarket.decoded.noPrice * 100).toFixed(1)}%
+                    </strong>
+                  </div>
+                </div>
+                <p className="mt-2 text-[10px] text-slate-400">
+                  Anyone on X can trade this pool from a shared link — no dApp install required.
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-3 space-y-2">
+              <div className="rounded-xl border border-white/10 bg-black/40 p-2 font-mono text-[9px] leading-relaxed text-slate-300">
+                <span className="block text-slate-500">Action API</span>
+                <span className="sp-break block text-[#00F0FF]">
+                  {SOVEREIGN_PREDICT_URL}/api/actions/pm-amm?cluster=devnet&amp;market=
+                  {selectedMarket.decoded.publicKey}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => void copyBlink(selectedMarket.decoded.publicKey)}
+                  className="rounded-xl border border-white/15 bg-white/[0.05] py-2 font-mono text-[11px] font-bold text-white"
+                >
+                  {copiedKey === selectedMarket.decoded.publicKey ? 'Copied ✓' : 'Copy Blink link'}
+                </button>
+                <a
+                  href={`https://dial.to/?action=${encodeURIComponent(
+                    `solana-action:${SOVEREIGN_PREDICT_URL}/api/actions/pm-amm?cluster=devnet&market=${selectedMarket.decoded.publicKey}`
+                  )}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-[#14F195] to-[#00F0FF] py-2 font-mono text-[11px] font-bold text-[#070512]"
+                >
+                  Open in dial.to <ExternalLink className="h-3 w-3" />
+                </a>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Permissionless Create pm-AMM Market Modal */}
       {createOpen && (

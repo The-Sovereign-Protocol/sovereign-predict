@@ -1,0 +1,152 @@
+# 🏁 SOVEREIGN PREDICT — HACKATHON CONTROL PANEL
+
+> Living status board. Updated after every work block so we always know
+> **what is done, what is in flight, what broke, and what to do next.**
+>
+> Branch: `arena/7a34e4bc-sovereign-predict` · Base: `2289219` · Last update: 2026-12-04
+
+---
+
+## 0. Scoreboard
+
+| Metric | Value |
+| --- | --- |
+| Overall progress | **~90 %** (Steps 1–4 built, Step 5 mostly done) |
+| Current phase | Phase 5 — polish / device QA |
+| Build gate | `npm run build` = **PASS** · `npx tsc --noEmit` = **PASS** |
+| Bundle | First Load JS `337 kB` (`/` route `146 kB`) |
+| Smoke tests | `/` 200 · `/glossary` 200 · `/api/actions/pm-amm` 200 (graceful) · `/api/rpc` 200 JSON |
+| Blockers | None blocking submission · real Devnet signing can only be verified on a networked host |
+| Next action | Eyeball the live preview at 375 px, set `SOLANA_DEVNET_RPC_URL` on Vercel, record the 60 s demo |
+
+**Legend:** ✅ done · 🟨 in progress · ⬜ todo · ⚠️ risk · ❌ failed/blocked · 🧪 needs device check
+
+---
+
+## 1. Phase 0 — Audit & Baseline ✅
+
+| # | Task | Status | Evidence |
+| --- | --- | --- | --- |
+| 0.1 | Deps installed (`npm install`, `.npmrc` now sets legacy-peer-deps) | ✅ | 443 packages, exit 0 |
+| 0.2 | Baseline TypeScript clean | ✅ | `npx tsc --noEmit` → 0 |
+| 0.3 | Map all 3 engines + layout collisions | ✅ | `TradingTerminal` 2.5k L, `PmAmmArena` 1k L |
+| 0.4 | Confirm the 5 critical defects | ✅ | see §3 Defect Register |
+
+---
+
+## 2. Execution plan — final status
+
+### STEP 1 — Layout & navigation
+
+| # | Task | Status | Evidence |
+| --- | --- | --- | --- |
+| 1.1 | Mobile slide-up **Trade Sheet** | ✅ | `MobileTradeSheet.tsx` (scroll lock, Esc, drag handle, safe-area) |
+| 1.2 | **Bottom nav** + floating live-PnL pill | ✅ | `MobileBottomNav.tsx` (Discover/Markets/pm-AMM/Portfolio, badge count) |
+| 1.3 | **Double ticket** on pm-AMM killed | ✅ | arena is full-width (`lg:col-span-12`), outer aside hidden; ticket first on phones |
+| 1.4 | **Portfolio** full-width, 3 engines | ✅ | `PortfolioDashboard.tsx`: equity/exposure/unrealized/realized + perps + binary + pm-AMM ledger + keeper + record |
+| 1.5 | **Inspect/Hedge** → real protective hedge | ✅ | `onHedgeSymbol` → SHORT · 2x · Safe exit plan · sheet opens |
+| 1.6 | Mobile **card views** for dense tables | ✅ | screener cards + alpha-wallet cards (< md), pro tables ≥ md |
+| 1.7 | Tap-friendly **TermBadge** | ✅ | tap/Enter opens, outside-tap/Esc closes, left/right viewport-safe alignment |
+| 1.8 | Mobile background jank + safe areas | ✅ | `globals.css`: `background-attachment: scroll` < 1024 px, `env(safe-area-inset-*)` |
+
+### STEP 2 — Frictionless onboarding & zero dead-ends
+
+| # | Task | Status | Evidence |
+| --- | --- | --- | --- |
+| 2.1 | Plain-English labels | ✅ | `plain` on all 16 terms + "In plain English" in tooltip + legend in Exit Plan |
+| 2.2 | 3-step **Judge Demo** bar (real actions) | ✅ | `QuickStartGuide.tsx` + `handleQuickStartStep` (signal → risk preview → safe-size trade), progress persisted |
+| 2.3 | Auto Devnet SOL airdrop | ✅ | `pmAmmBurner.ensureDevnetSol` via `/api/rpc` `requestAirdrop` (devnet-only guard) |
+| 2.4 | **Paper fallback** (never dead-end) | ✅ | `PmAmmPaperDesk.tsx` + `paperMode` on swaps / LP / create / claim |
+| 2.5 | Auto-fallback to LMSR from main ticket | ✅ | catches gas/RPC failure → executes the same order on LMSR Instant |
+| 2.6 | Ticket binds **selected arena pool** | ✅ | `pmAmmStore` publishes PDA; `resolvePmAmmPool()` replaces `markets[0]` |
+
+### STEP 3 — Unified Opportunity Scanner
+
+| # | Task | Status | Evidence |
+| --- | --- | --- | --- |
+| 3.1 | **Best Setups Right Now** radar | ✅ | `opportunityScanner.ts` + `OpportunityRadar.tsx`, ranked conviction × safety |
+| 3.2 | Arb **net EV** after fees + slippage | ✅ | `netArbEvPer100()` (2 % entry + 2 % exit + 50 bps) |
+| 3.3 | pm-AMM **Yield vs LVR** `+EV LP` | ✅ | `estimatePoolEconomics()` in radar **and** arena ticket |
+| 3.4 | Cross-market link in ticket | ✅ | `findLinkedBinary()` → perp ticket shows binary odds + Polymarket spread |
+| 3.5 | 1-click load into ticket | ✅ | `handleRadarSelect` (token / arb / LP → arena with pool preselected) |
+
+### STEP 4 — Sovereign Risk Copilot
+
+| # | Task | Status | Evidence |
+| --- | --- | --- | --- |
+| 4.1 | **Safe Size** 1 %/2 %/5 % | ✅ | `riskCopilot.computeSafePerpSize` (stop-distance sizing, bankroll cap) |
+| 4.2 | Gate-fail / Cabal ≥ 65 warning + "Apply guard" | ✅ | `assessPreTradeRisk` banner in ticket, one-click guard + safe size |
+| 4.3 | Real 1-click hedge | ✅ | see 1.5 |
+| 4.4 | **Payoff bar** on every ticket | ✅ | `PayoffBar.tsx` (max loss vs target, R:R verdict) |
+| 4.5 | Binary **auto TP / SL** | ✅ | `binaryGuard.ts` + effect in terminal; logs to keeper; odds now drift so it can fire |
+| 4.6 | pm-AMM **time-decay** meter | ✅ | L_eff ∝ √(T−t) meter + <6 h amber warning in arena ticket |
+
+### STEP 5 — Polish & deployment
+
+| # | Task | Status | Evidence / note |
+| --- | --- | --- | --- |
+| 5.1 | In-app **Blink preview** + shareable receipts | ✅ | arena modal + copy share text; portfolio "PnL card"; Blink API degrades to 200 |
+| 5.2 | README judge script | ✅ | 60-second demo + plain-English notes |
+| 5.3 | `vercel.json` auto-deploy | ✅ | `deploymentEnabled: true` |
+| 5.4 | Build / typecheck clean | ✅ | see scoreboard |
+| 5.5 | 375 px & 1440 px visual QA | 🧪 | **no headless browser in sandbox** — responsive code reviewed, SSR smoke-tested; needs your eyes on the preview |
+
+---
+
+## 3. Defect register
+
+| ID | Defect | Severity | Status |
+| --- | --- | --- | --- |
+| D1 | Double order ticket / wrong pool on pm-AMM | 🔴 | ✅ fixed |
+| D2 | Portfolio stacking above screener | 🔴 | ✅ fixed |
+| D3 | Inspect/Hedge defaults to LONG | 🔴 | ✅ fixed (SHORT + 2x + Safe plan) |
+| D4 | No safe sizing / gate-fail warning | 🟠 | ✅ fixed |
+| D5 | Mobile ticket off-screen, no feedback | 🔴 | ✅ fixed (sheet + pill + nav) |
+| D6 | Hover-only glossary tooltips | 🟠 | ✅ fixed (tap + keyboard) |
+| D7 | iOS scroll jank (`background-attachment: fixed`) | 🟡 | ✅ fixed |
+| D8 | Raw spread shown as EV | 🟠 | ✅ fixed (net EV) |
+| D9 | Devnet SOL dead-end | 🟠 | ✅ fixed (airdrop + paper) |
+| D10 | pm-AMM ticket cramped by second ticket | 🟠 | ✅ fixed |
+| D11 | TermBadge inside `<label>` toggled the checkbox | 🔴 | ✅ fixed (`preventDefault`) |
+| D12 | Blink action returned raw 500 when RPC down | 🟡 | ✅ fixed (valid disabled card, 200) |
+
+---
+
+## 4. Failure / risk log (honest)
+
+| # | Event | Resolution / status |
+| --- | --- | --- |
+| F1 | Sandbox cannot reach Solana Devnet (`/api/rpc` → `-32000 unreachable`) | **Mitigated.** Auto-airdrop path added; arena detects empty pool list and swaps in the labelled paper desk; main ticket falls back to LMSR. Real signing must be verified on Vercel/Helius. |
+| F2 | No Chromium/Firefox in the sandbox → cannot screenshot 375/1440 | **Open.** Verified instead: SSR HTML smoke tests, layout classes, typecheck + production build. Please eyeball the live preview on a phone before recording. |
+| F3 | Transient tsc errors from stale `.next/types` while dev server was regenerating | **Resolved.** Re-ran `tsc`; clean. Production build clean. |
+| F4 | Pre-existing webpack warnings (`ox`/`viem` dynamic require, bigint bindings) | **Accepted.** Non-blocking, from wallet-adapter deps, present before this work. |
+| F5 | Binary LMSR odds were static, so auto TP/SL could never fire | **Resolved.** Added mean-reverting 3.5 s drift so marks (and guards) move during a demo. |
+
+---
+
+## 5. What to do next (your queue, in order)
+
+1. **Look at the preview** on a phone (375 px) and desktop (1440 px). Check: hero → radar → cards → sheet, no horizontal scroll.
+2. **Tap the 3-step demo bar**, then *Portfolio*, then *pm-AMM* — confirm the flow feels one-handed.
+3. On Vercel set `SOLANA_DEVNET_RPC_URL` (Helius) so live pools, airdrops and Blinks resolve.
+4. Record the **60-second demo**: radar → safe size → shock test → execute → portfolio → pm-AMM/Blink.
+5. If anything looks off, log it here as F6 and ping me with the screenshot.
+
+### Judge demo path (what we built)
+
+1. **Land** → Best Setups radar, 3 ranked setups with Conviction + Safety.
+2. **Tap #1 / step 1** → signal pre-loaded, sheet slides up on mobile.
+3. **1 % risk** → amount + max loss + payoff bar update from the stop.
+4. **Shock Test** → −3.5 / +3.5 / −7.0 outcomes before committing.
+5. **Execute** → shielded trade, guard armed, live PnL in the pill.
+6. **Portfolio** → all 3 engines + keeper + trade record + shareable PnL card.
+7. **pm-AMM** → full-width arena, selected pool bound to the ticket, yield vs LVR, Blink preview, paper fallback.
+
+---
+
+## 6. Changed / new files
+
+**New libraries:** `riskCopilot.ts`, `opportunityScanner.ts`, `binaryGuard.ts`, `pmAmmStore.ts`, `portfolioTypes.ts`
+**New UI:** `OrderTicketCard`, `PortfolioDashboard`, `OpportunityRadar`, `QuickStartGuide`, `MobileTradeSheet`, `MobileBottomNav`, `PayoffBar`, `PmAmmPaperDesk`
+**Rewritten:** `TermBadge`, `HeaderBar` (5 tabs + phone wrap)
+**Modified:** `TradingTerminal`, `PmAmmArena`, `SmartMoneyPanel`, `ExitPlanPanel`, `terms.ts`, `globals.css`, `pmAmmBurner.ts`, `/api/rpc`, `/api/actions/pm-amm`, README, vercel.json, .gitignore, .npmrc

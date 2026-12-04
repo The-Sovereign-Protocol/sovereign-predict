@@ -95,6 +95,48 @@ export async function fetchBurnerBalances(
   };
 }
 
+/**
+ * Zero-dead-end gas top-up: if the ephemeral burner has no Devnet SOL we try a
+ * direct RPC airdrop (proxied through /api/rpc) before ever asking the judge to
+ * leave the app for an external faucet.
+ */
+export async function ensureDevnetSol(
+  connection: Connection,
+  owner: PublicKey,
+  minSol = 0.004
+): Promise<{ ok: boolean; sol: number; attempted: boolean; error?: string }> {
+  const readSol = async () =>
+    (await connection.getBalance(owner, 'confirmed').catch(() => 0)) / LAMPORTS_PER_SOL;
+
+  const before = await readSol();
+  if (before >= minSol) return { ok: true, sol: before, attempted: false };
+
+  try {
+    const signature = await connection.requestAirdrop(
+      owner,
+      Math.round(Math.max(0.02, minSol * 4) * LAMPORTS_PER_SOL)
+    );
+    await Promise.race([
+      connection.confirmTransaction(signature, 'confirmed'),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('airdrop timeout')), 7000)),
+    ]);
+    const after = await readSol();
+    return {
+      ok: after >= minSol,
+      sol: after,
+      attempted: true,
+      error: after >= minSol ? undefined : 'Airdrop confirmed but balance has not landed yet',
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      sol: before,
+      attempted: true,
+      error: err instanceof Error ? err.message : 'Devnet airdrop rejected',
+    };
+  }
+}
+
 export async function requestDevnetFaucet(walletPubkey: string): Promise<{
   ok: boolean;
   amount?: number;

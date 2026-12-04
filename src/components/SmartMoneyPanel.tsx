@@ -41,6 +41,8 @@ interface SmartMoneyPanelProps {
   onAddWallet: (w: TrackedAlphaWallet) => void;
   onRemoveWallet: (address: string) => void;
   onTradeSymbol: (symbol: string) => void;
+  /** One-click protective hedge: short the narrative with a guard already armed. */
+  onHedgeSymbol: (symbol: string) => void;
   webhookEvents: AlphaWebhookFeedItem[];
   onRefreshWebhooks: () => void;
   diagnosticMode?: boolean;
@@ -53,6 +55,7 @@ export function SmartMoneyPanel({
   onAddWallet,
   onRemoveWallet,
   onTradeSymbol,
+  onHedgeSymbol,
   webhookEvents,
   onRefreshWebhooks,
   diagnosticMode = false,
@@ -204,14 +207,16 @@ export function SmartMoneyPanel({
                   </span>
                   <button
                     type="button"
-                    onClick={() => onTradeSymbol(cl.symbol)}
+                    onClick={() =>
+                      isCabal ? onHedgeSymbol(cl.symbol) : onTradeSymbol(cl.symbol)
+                    }
                     className={`min-w-[124px] shrink-0 rounded-xl px-3.5 py-2 text-center font-mono text-[11px] font-bold transition active:scale-95 ${
                       isCabal
                         ? 'clay-pill border-rose-500/50 text-rose-200 hover:border-rose-400'
                         : 'clay-bet bg-gradient-to-r from-[#14F195] to-emerald-400 text-[#07070D]'
                     }`}
                   >
-                    {isCabal ? 'Inspect / Hedge' : `Bet $${cl.symbol}`}
+                    {isCabal ? `Hedge $${cl.symbol}` : `Bet $${cl.symbol}`}
                   </button>
                 </div>
               </div>
@@ -261,7 +266,63 @@ export function SmartMoneyPanel({
           </div>
         )}
 
-        <div className="overflow-x-auto">
+        {/* Mobile wallet cards */}
+        <div className="space-y-2 md:hidden">
+          {wallets.map((w) => {
+            const lowSample = isLowSampleWallet(w);
+            return (
+              <div
+                key={`m-${w.address}`}
+                className="rounded-xl border border-white/10 bg-black/25 p-2.5"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="truncate text-[12px] font-bold text-white">{w.label}</span>
+                      {lowSample && (
+                        <span className="shrink-0 rounded bg-amber-500/20 px-1 py-0.5 font-mono text-[8px] font-bold text-amber-300">
+                          low sample
+                        </span>
+                      )}
+                    </div>
+                    <p className="truncate font-mono text-[9px] text-slate-500">{w.address}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onRemoveWallet(w.address)}
+                    aria-label={`Remove ${w.label}`}
+                    className="shrink-0 rounded border border-white/10 p-1 text-slate-500 hover:text-rose-400"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <div className="mt-2 grid grid-cols-3 gap-1.5 font-mono text-[10px] tabular-nums">
+                  <span className="rounded-lg bg-white/[0.04] px-2 py-1">
+                    <span className="block text-[8px] uppercase text-slate-500">Entry MC</span>
+                    {formatCompactUsd(w.entryMcUsd)}
+                  </span>
+                  <span className="rounded-lg bg-white/[0.04] px-2 py-1">
+                    <span className="block text-[8px] uppercase text-slate-500">Realized</span>
+                    <span className={w.realizedPnlSol >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                      {w.realizedPnlSol >= 0 ? '+' : ''}
+                      {w.realizedPnlSol.toFixed(1)} SOL
+                    </span>
+                  </span>
+                  <span className="rounded-lg bg-white/[0.04] px-2 py-1">
+                    <span className="block text-[8px] uppercase text-slate-500">Copy lag</span>
+                    {w.lagSeconds}s
+                    <span className={w.priceMoveInLagPct > 8 ? 'text-rose-400' : 'text-emerald-400'}>
+                      {' '}
+                      (+{w.priceMoveInLagPct.toFixed(1)}%)
+                    </span>
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="hidden overflow-x-auto md:block">
           <table className="w-full text-left font-mono text-[11px] tabular-nums">
             <thead className="border-b border-[#1E293B] text-[10px] uppercase text-slate-400">
               <tr>

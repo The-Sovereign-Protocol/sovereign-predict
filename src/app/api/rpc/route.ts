@@ -22,6 +22,7 @@ const ALLOWED_METHODS = new Set([
   'isBlockhashValid',
   'simulateTransaction',
   'sendTransaction',
+  'requestAirdrop',
   'getSignatureStatuses',
   'getTransaction',
   'getSignaturesForAddress',
@@ -82,6 +83,13 @@ export async function POST(req: NextRequest) {
     if (typeof method !== 'string' || !ALLOWED_METHODS.has(method)) {
       return NextResponse.json(
         { error: `RPC method not permitted: ${String(method)}` },
+        { status: 403, headers: CORS_HEADERS }
+      );
+    }
+    // Airdrops only ever exist on Devnet — never proxy them to mainnet-beta.
+    if (method === 'requestAirdrop' && cluster !== 'devnet') {
+      return NextResponse.json(
+        { error: 'requestAirdrop is only available on the devnet cluster' },
         { status: 403, headers: CORS_HEADERS }
       );
     }

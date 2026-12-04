@@ -105,6 +105,12 @@ export function ExitPlanPanel({
 
         {expanded && (
           <div className="space-y-2.5 border-t border-[#1E293B] p-3 text-xs">
+            {/* Plain-English legend so no one needs the glossary mid-trade */}
+            <div className="rounded-md border border-emerald-500/25 bg-emerald-500/[0.06] px-2 py-1.5 text-[10px] leading-relaxed text-emerald-200/90">
+              <strong className="text-emerald-300">In plain English:</strong> Harvest = take profit ·
+              Ember Guard = stop loss · Burnout = liquidation
+            </div>
+
             {/* 1-Click Presets */}
             <div className="flex items-center justify-between gap-1.5">
               <div className="grid flex-1 grid-cols-3 gap-1.5">
