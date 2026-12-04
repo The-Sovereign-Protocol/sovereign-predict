@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { getTermLabel } from '@/config/terms';
 import { useToast } from './ToastProvider';
+import { AlertDialog, type AlertSpec } from './AlertDialog';
 import {
   AttentionMarket,
   BinaryMarket,
@@ -365,6 +366,7 @@ export function TradingTerminal() {
   const [leverage, setLeverage] = useState<number>(3);
   const [exitPlan, setExitPlan] = useState<ExitPlanConfig>(() => getExitPreset('balanced'));
   const [orderFeedback, setOrderFeedback] = useState<string | null>(null);
+  const [tradeAlert, setTradeAlert] = useState<AlertSpec | null>(null);
   const [binaryGuard, setBinaryGuard] = useState<BinaryGuardConfig>(DEFAULT_BINARY_GUARD);
   const [safeSizeLabel, setSafeSizeLabel] = useState<string | null>(null);
 
@@ -1083,6 +1085,13 @@ export function TradingTerminal() {
             `No mUSDC in ${walletShort}`,
             'Claim devnet mUSDC from Deposit → Devnet Faucet, then retry. Filled on LMSR Instant instead (paper, not on-chain).'
           );
+          setTradeAlert({
+            kind: 'error',
+            title: 'No mUSDC in this wallet',
+            message: `The on-chain trade needs mUSDC in ${walletShort} to swap against the pool. It was filled on LMSR Instant instead — paper, not on-chain.`,
+            detail: 'Claim 1,000 mUSDC from the devnet faucet, then execute again for a real signature.',
+            actions: [{ label: 'Claim mUSDC now', onClick: () => void handleFaucetClaim(), tone: 'primary' }, { label: 'Close', tone: 'ghost' }],
+          });
           executeLmsrBinaryOrder(sizeUsd);
           setPmAmmTxLoading(false);
           return;
@@ -1172,6 +1181,21 @@ export function TradingTerminal() {
         } else {
           setOrderFeedback(msg);
           toast.settle(pendingId, 'error', 'Trade failed', msg.slice(0, 110));
+          const gasBlocked = /SOL|gas|airdrop/i.test(msg);
+          setTradeAlert({
+            kind: 'error',
+            title: gasBlocked ? 'Not enough SOL to pay the devnet fee' : 'That trade did not go through',
+            message: gasBlocked
+              ? 'Devnet fees are paid in SOL, and the RPC airdrop is closed. Top up the wallet, or turn Paper mode on to finish instantly without gas.'
+              : 'The on-chain swap was rejected. The order fell back to a paper fill so nothing is lost.',
+            detail: msg,
+            actions: gasBlocked
+              ? [
+                  { label: 'Open SOL faucet', href: 'https://faucet.solana.com/', tone: 'primary' },
+                  { label: 'Close', tone: 'ghost' },
+                ]
+              : [{ label: 'Got it', tone: 'primary' }],
+          });
         }
       } finally {
         setPmAmmTxLoading(false);
@@ -3089,6 +3113,8 @@ export function TradingTerminal() {
         status={ogStatus}
         onUpdateStatus={setOgStatus}
       />
+
+      <AlertDialog alert={tradeAlert} onClose={() => setTradeAlert(null)} />
     </div>
   );
 }

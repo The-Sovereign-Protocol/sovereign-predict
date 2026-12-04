@@ -47,12 +47,23 @@ export function getOrCreateBurnerKeypair(): Keypair {
  * `DEMO_WALLET_SECRET_KEY` from the server and persists it for the sync calls.
  */
 export async function resolveTradingKeypair(): Promise<Keypair> {
+  const { keypair } = await resolveTradingSigner();
+  return keypair;
+}
+
+export interface TradingSigner {
+  keypair: Keypair;
+  /** `server-key` = the prefilled Hackathon wallet. `local-key`/`fresh` = a throwaway burner. */
+  source: 'server-key' | 'local-key' | 'fresh';
+}
+
+/** Same resolution as `resolveTradingKeypair`, but tells the UI where the key came from. */
+export async function resolveTradingSigner(): Promise<TradingSigner> {
   try {
-    const { keypair } = await loadDemoKeypair();
+    const { keypair, source } = await loadDemoKeypair();
     if (typeof window !== 'undefined') {
       try {
         const encoded = bs58.encode(keypair.secretKey);
-        // Never silently discard an older burner that may still hold mUSDC.
         const previous = window.localStorage.getItem(BURNER_STORAGE_KEY);
         if (previous && previous !== encoded) {
           window.localStorage.setItem('sp-burner-legacy-v1', previous);
@@ -62,9 +73,9 @@ export async function resolveTradingKeypair(): Promise<Keypair> {
         // storage blocked — the returned keypair is still correct for this call
       }
     }
-    return keypair;
+    return { keypair, source };
   } catch {
-    return getOrCreateBurnerKeypair();
+    return { keypair: getOrCreateBurnerKeypair(), source: 'local-key' };
   }
 }
 

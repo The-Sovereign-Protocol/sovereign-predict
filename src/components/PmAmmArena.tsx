@@ -47,11 +47,13 @@ import {
   ensureDevnetSol,
   fetchBurnerBalances,
   requestDevnetFaucet,
-  resolveTradingKeypair,
+  resolveTradingSigner,
   resetBurnerKeypair,
 } from '@/lib/pmAmmBurner';
 import { estimatePoolEconomics } from '@/lib/opportunityScanner';
 import { PmAmmPaperDesk } from './PmAmmPaperDesk';
+import { TradeModeBadge, deriveTradeMode, HACKATHON_WALLET } from './TradeModeBadge';
+import { AlertDialog, type AlertSpec } from './AlertDialog';
 import {
   appendPmAmmLedger,
   publishPmAmmPools,
@@ -119,6 +121,45 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
 
   const [txPending, setTxPending] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<{ kind: 'ok' | 'err'; text: string; sig?: string } | null>(null);
+  const [signerSource, setSignerSource] = useState<'server-key' | 'local-key' | 'fresh' | null>(null);
+  const [alert, setAlert] = useState<AlertSpec | null>(null);
+  const applyStatus = setStatusNotice;
+
+  /** Inline banner for everything; blocking popup for anything that stopped a fill. */
+  const pushStatus = useCallback(
+    (next: { kind: 'ok' | 'err'; text: string; sig?: string } | null) => {
+      applyStatus(next);
+      if (next && next.kind === 'err') {
+        const text = next.text;
+        const title = /airdrop|SOL|gas|fee/i.test(text)
+          ? 'Not enough SOL to pay the devnet fee'
+          : /mUSDC|token/i.test(text)
+            ? 'No mUSDC in this wallet'
+            : 'That trade did not go through';
+        setAlert({
+          kind: 'error',
+          title,
+          message:
+            title === 'Not enough SOL to pay the devnet fee'
+              ? 'Devnet fees are paid in SOL. Top up the wallet below, then execute again — or switch Paper mode on to finish instantly without gas.'
+              : title === 'No mUSDC in this wallet'
+                ? 'mUSDC is the pool token. Claim it from the faucet button, then execute again.'
+                : text,
+          detail: text,
+          actions:
+            title === 'Not enough SOL to pay the devnet fee'
+              ? [
+                  { label: 'Open SOL faucet', href: 'https://faucet.solana.com/', tone: 'primary' },
+                  { label: 'Stay on devnet', tone: 'ghost' },
+                ]
+              : title === 'No mUSDC in this wallet'
+                ? [{ label: 'Got it', tone: 'primary' }]
+                : [{ label: 'Got it', tone: 'primary' }],
+        });
+      }
+    },
+    [applyStatus]
+  );
   const [receipts, setReceipts] = useState<TxReceipt[]>([]);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [paperMode, setPaperMode] = useState(false);
@@ -136,9 +177,11 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
 
   useEffect(() => {
     let cancelled = false;
-    resolveTradingKeypair()
-      .then((kp) => {
-        if (!cancelled) setBurner(kp);
+    resolveTradingSigner()
+      .then(({ keypair, source }) => {
+        if (cancelled) return;
+        setBurner(keypair);
+        setSignerSource(source);
       })
       .catch(() => undefined);
     return () => {
@@ -224,7 +267,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
           );
         }
       } catch (err) {
-        setStatusNotice({
+        pushStatus({
           kind: 'err',
           text: formatSdkError(err),
         });
@@ -393,24 +436,24 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
   const handleFaucet = async () => {
     if (!activePubkey) return;
     setFaucetLoading(true);
-    setStatusNotice(null);
+    pushStatus(null);
     try {
       const res = await requestDevnetFaucet(activePubkey.toBase58());
       if (res.ok) {
-        setStatusNotice({
+        pushStatus({
           kind: 'ok',
           text: `Faucet credited ${res.amount ?? 1000} mUSDC${res.sol ? ` + ${res.sol} SOL` : ' (need SOL? use faucet.solana.com)'} to ${activePubkey.toBase58().slice(0, 6)}…`,
           sig: res.signature,
         });
         await refreshBalances();
       } else {
-        setStatusNotice({
+        pushStatus({
           kind: 'err',
           text: res.error || 'Faucet rate-limited (1 claim/wallet/hr). Try resetting burner or waiting.',
         });
       }
     } catch (err) {
-      setStatusNotice({ kind: 'err', text: formatSdkError(err) });
+      pushStatus({ kind: 'err', text: formatSdkError(err) });
     } finally {
       setFaucetLoading(false);
     }
@@ -433,7 +476,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       simulated: true,
       marketName: selectedMarket?.decoded.name,
     });
-    setStatusNotice({
+    pushStatus({
       kind: 'ok',
       text: `Paper execution complete — ${detail}. Turn off Paper mode to settle this on Solana Devnet.`,
     });
@@ -451,7 +494,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
     }
     const client = getSigningClient();
     if (!client) {
-      setStatusNotice({ kind: 'err', text: 'Connect Phantom/Solflare or switch to the 1-Click Devnet burner.' });
+      pushStatus({ kind: 'err', text: 'Connect Phantom/Solflare or switch to the 1-Click Devnet burner.' });
       return;
     }
 
@@ -462,7 +505,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       await refreshBalances();
       setTxPending(null);
       if (!funded.ok) {
-        setStatusNotice({
+        pushStatus({
           kind: 'err',
           text: `Devnet gas top-up unavailable (${funded.error ?? 'airdrop rate-limited'}). Turn on Paper mode to finish this swap instantly — no SOL required.`,
         });
@@ -471,7 +514,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
     }
 
     setTxPending('Swapping on $PREDICT pm-AMM…');
-    setStatusNotice(null);
+    pushStatus(null);
     try {
       const sig = await client.send.swap(
         selectedMarket.publicKey,
@@ -480,10 +523,10 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
         quotePreview.minOut
       );
       pushReceipt(`${direction} (${amountInput})`, sig);
-      setStatusNotice({ kind: 'ok', text: `On-chain swap confirmed on ${selectedMarket.decoded.name}!`, sig });
+      pushStatus({ kind: 'ok', text: `On-chain swap confirmed on ${selectedMarket.decoded.name}!`, sig });
       await Promise.all([refreshMarkets(true), refreshBalances(), refreshSelectedPosition()]);
     } catch (err) {
-      setStatusNotice({ kind: 'err', text: formatSdkError(err) });
+      pushStatus({ kind: 'err', text: formatSdkError(err) });
     } finally {
       setTxPending(null);
     }
@@ -503,7 +546,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
     }
     const client = getSigningClient();
     if (!client) {
-      setStatusNotice({ kind: 'err', text: 'Connect wallet or activate the Devnet burner first.' });
+      pushStatus({ kind: 'err', text: 'Connect wallet or activate the Devnet burner first.' });
       return;
     }
 
@@ -513,7 +556,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       await refreshBalances();
       setTxPending(null);
       if (!funded.ok) {
-        setStatusNotice({
+        pushStatus({
           kind: 'err',
           text: `Gas top-up unavailable (${funded.error ?? 'rate-limited'}). Enable Paper mode to simulate this LP deposit.`,
         });
@@ -522,14 +565,14 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
     }
 
     setTxPending('Depositing LP liquidity…');
-    setStatusNotice(null);
+    pushStatus(null);
     try {
       const sig = await client.send.depositLiquidity(selectedMarket.publicKey, amt);
       pushReceipt(`LP Deposit ($${amt} mUSDC)`, sig, { kind: 'lp' });
-      setStatusNotice({ kind: 'ok', text: `Deposited $${amt} mUSDC liquidity into pm-AMM pool!`, sig });
+      pushStatus({ kind: 'ok', text: `Deposited $${amt} mUSDC liquidity into pm-AMM pool!`, sig });
       await Promise.all([refreshMarkets(true), refreshBalances(), refreshSelectedPosition()]);
     } catch (err) {
-      setStatusNotice({ kind: 'err', text: formatSdkError(err) });
+      pushStatus({ kind: 'err', text: formatSdkError(err) });
     } finally {
       setTxPending(null);
     }
@@ -539,7 +582,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
     e.preventDefault();
     const client = getSigningClient();
     if (!client) {
-      setStatusNotice({ kind: 'err', text: 'Connect wallet or activate Judge Demo Burner first.' });
+      pushStatus({ kind: 'err', text: 'Connect wallet or activate Judge Demo Burner first.' });
       return;
     }
     const cleanName = newName.trim().slice(0, 62);
@@ -549,7 +592,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
     const initialPriceBps = Math.min(9900, Math.max(100, Math.round(newInitPct * 100)));
 
     if (!cleanName) {
-      setStatusNotice({ kind: 'err', text: 'Enter a market question (1–62 chars).' });
+      pushStatus({ kind: 'err', text: 'Enter a market question (1–62 chars).' });
       return;
     }
     if (paperMode) {
@@ -564,7 +607,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       await refreshBalances();
       setTxPending(null);
       if (!funded.ok) {
-        setStatusNotice({
+        pushStatus({
           kind: 'err',
           text: `Market rent needs ~0.045 Devnet SOL and the airdrop was unavailable (${funded.error ?? 'rate-limited'}). Enable Paper mode to preview a full deployment with zero setup.`,
         });
@@ -573,7 +616,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
     }
 
     setTxPending('Deploying permissionless pm-AMM market…');
-    setStatusNotice(null);
+    pushStatus(null);
     try {
       const res = await client.send.createMarket({
         name: cleanName,
@@ -582,7 +625,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
         depositUsdc,
       });
       pushReceipt(`Create Market: ${cleanName}`, res.signature, { kind: 'create' });
-      setStatusNotice({
+      pushStatus({
         kind: 'ok',
         text: `Live pm-AMM Market deployed on Devnet (${res.marketPda.slice(0, 6)}…)! You earn 1% of all USDC swap volume as creator.`,
         sig: res.signature,
@@ -591,7 +634,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       setCreateOpen(false);
       await Promise.all([refreshMarkets(true), refreshBalances()]);
     } catch (err) {
-      setStatusNotice({ kind: 'err', text: formatSdkError(err) });
+      pushStatus({ kind: 'err', text: formatSdkError(err) });
     } finally {
       setTxPending(null);
     }
@@ -609,10 +652,10 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
     try {
       const sig = await client.send.claimWinnings(selectedMarket.publicKey);
       pushReceipt('Claim Winnings', sig, { kind: 'claim' });
-      setStatusNotice({ kind: 'ok', text: 'Claimed 1:1 mUSDC payout for winning shares!', sig });
+      pushStatus({ kind: 'ok', text: 'Claimed 1:1 mUSDC payout for winning shares!', sig });
       await Promise.all([refreshBalances(), refreshSelectedPosition()]);
     } catch (err) {
-      setStatusNotice({ kind: 'err', text: formatSdkError(err) });
+      pushStatus({ kind: 'err', text: formatSdkError(err) });
     } finally {
       setTxPending(null);
     }
@@ -663,9 +706,16 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
         <div className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-[#14F195]/40 bg-[#14F195]/15 px-3 py-1 font-mono text-[11px] font-bold text-[#14F195]">
-                <Zap className="h-3.5 w-3.5" /> LIVE ON-CHAIN DEVNET · $PREDICT pm-AMM
-              </span>
+              <TradeModeBadge
+                mode={deriveTradeMode({
+                  paperMode,
+                  signerMode,
+                  signerSource,
+                  address: activePubkey?.toBase58() ?? null,
+                  sol: balances.sol,
+                  mUsdc: balances.mUsdc,
+                })}
+              />
               <span className="clay-pill rounded-full px-2.5 py-1 font-mono text-[11px] text-[#00F0FF]">
                 Program: GV1FM…N16y
               </span>
@@ -771,7 +821,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
                 signerMode === 'burner' ? 'bg-[#14F195]/20 text-[#14F195]' : 'text-slate-400 hover:text-white'
               }`}
             >
-              Devnet Burner
+              {signerSource === 'server-key' ? 'Hackathon wallet' : 'Local burner'}
             </button>
             <button
               type="button"
@@ -821,7 +871,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
               type="button"
               onClick={() => {
                 setBurner(resetBurnerKeypair());
-                setStatusNotice({ kind: 'ok', text: 'Generated fresh Devnet burner keypair. Click Claim 1,000 mUSDC!' });
+                pushStatus({ kind: 'ok', text: 'Generated fresh Devnet burner keypair. Click Claim 1,000 mUSDC!' });
               }}
               className="clay-pill whitespace-nowrap rounded-xl px-2.5 py-2 font-mono text-[11px] text-slate-400 hover:text-white"
               title="Generate a fresh local burner wallet"
@@ -1063,6 +1113,41 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
                     extra slippage or provide liquidity for the final fee burst.
                   </p>
                 )}
+              </div>
+
+              {/* Spendable balance for the signer that will actually sign this swap */}
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/10 bg-black/35 px-3 py-2">
+                <div className="flex items-center gap-3 font-mono text-[11px]">
+                  <span className="text-slate-400">
+                    mUSDC <strong className="ml-1 text-[#00F0FF]">{balances.mUsdc.toFixed(2)}</strong>
+                  </span>
+                  <span className="h-3 w-px bg-white/15" />
+                  <span className="text-slate-400">
+                    SOL <strong className="ml-1 text-[#14F195]">{balances.sol.toFixed(4)}</strong>
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {balances.mUsdc <= 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void handleFaucet()}
+                      disabled={faucetLoading || !activePubkey}
+                      className="rounded-lg border border-[#14F195]/40 bg-[#14F195]/10 px-2 py-1 font-mono text-[10px] font-bold text-[#14F195] disabled:opacity-50"
+                    >
+                      {faucetLoading ? 'Claiming…' : 'Claim mUSDC'}
+                    </button>
+                  )}
+                  {balances.sol < 0.002 && (
+                    <a
+                      href="https://faucet.solana.com/"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="rounded-lg border border-amber-400/40 bg-amber-400/10 px-2 py-1 font-mono text-[10px] font-bold text-amber-300"
+                    >
+                      Get SOL
+                    </a>
+                  )}
+                </div>
               </div>
 
               {/* Direction Picker */}
@@ -1467,6 +1552,8 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
           </div>
         </div>
       )}
+
+      <AlertDialog alert={alert} onClose={() => setAlert(null)} />
     </div>
   );
 }

@@ -285,6 +285,15 @@ The two-ways-to-connect rule, written down so it doesn't drift again: **(1) Wall
 | **D42** | Portfolio transaction history must prove a trade is real | `TradeRecordEntry` gained `signature` + `cluster`. On-chain pm-AMM fills now write a row tagged **`pm-AMM Devnet`** with a clickable signature; everything that never touched the chain is explicitly tagged **"paper · not on-chain"** — the two can no longer be confused. The right-rail trade record in the terminal shows the same tag. |
 
 
+### Round 11 — one wallet, one mode, one popup
+
+| # | Ask | What changed |
+| --- | --- | --- |
+| **D47** | "Use `Gwqq…5qW3` when I log in with the Hackathon account" | The arena burner tab now resolves through the server key and is labelled **Hackathon wallet** when that key is in use (was a silent random `2kJ8…` key). `resolveTradingSigner()` also reports its source, so the UI can name the wallet it is about to sign with. |
+| **D48** | "Put SOL next to mUSDC" | The pm-AMM ticket now carries its own balance strip — **mUSDC · SOL** for the key that will sign that exact swap, with inline *Claim mUSDC* / *Get SOL* buttons that appear only when that balance is too low. |
+| **D49** | "Show whether it is burner mode, paper mode or devnet mode" | New `TradeModeBadge`, driven by one `deriveTradeMode()`: **DEVNET · Gwqq…**, **DEVNET · wallet**, **BURNER MODE · 2kJ8…**, **PAPER MODE · simulated**, **NO SOL · on-chain blocked**, **NO mUSDC · on-chain blocked**. It replaces the static "LIVE ON-CHAIN DEVNET" label, which claimed on-chain even in paper mode. |
+| **D50** | "Make a popup warning — we never look at the top" | New `AlertDialog`: a blocking, thumb-reachable popup (bottom sheet on mobile, centred on desktop) for every rejected execution — missing SOL, missing mUSDC, RPC rejection — with the raw error in a collapsible-looking detail block and a direct *Open SOL faucet* / *Claim mUSDC now* action. Inline banners stay for success and info. |
+
 ### Round 10 — the devnet wallet is the trading wallet
 
 | # | Symptom | Cause | Fix |
