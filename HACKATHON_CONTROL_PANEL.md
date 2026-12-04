@@ -244,6 +244,16 @@ Reported after testing **https://sovereign-predict-iota.vercel.app** on iOS Safa
 | **D29** | Radar still 2-up with the #2 card clipped on the right | That branch renders as a **horizontal rail** showing ~2 cards at once, not a grid | Rail replaced with `grid-cols-1` on phones → one full-width card per row, `lg:grid-cols-3` on desktop. |
 | **D30** | Blink test dead-ends at `503 DEPLOYMENT_PAUSED` | **Not our deployment** — that page is served by `dial.to` (Dialect's tester), whose own Vercel deployment is paused. Our action endpoint returns 200 with a live pool | Blink modal no longer depends on dial.to: it renders a **QR of the `solana-action:` URL** (scan with Phantom), a copy button, and a "view raw action JSON" link. |
 
+
+### Round 6 — WalletConnect (Reown AppKit)
+
+| # | Problem | Cause | Fix |
+| --- | --- | --- | --- |
+| **D31** | No wallet could be connected from plain iOS Safari: Phantom/Solflare deeplinks need the app, Trust/TokenPocket need their in-app browser | The site only spoke to *injected* providers; Safari on iOS injects none | **WalletConnect (Reown AppKit)** added as a first-class adapter. The modal lists 600+ wallets and deep-links into the installed one, and the session comes back with a signer. Wired as `ReownWalletAdapter`, so every `useWallet()` call site is untouched. Loaded lazily on first tap. |
+| **D32** | Judges were typing the long `sovereign-predict-iota` host | No short domain | `https://tsp-sp.vercel.app` added to the project as the primary domain (old host 307-redirects to it); `NEXT_PUBLIC_SITE_URL` updated so metadata/OG/Blink URLs use the short domain. |
+
+Round 6 root cause of the whole wallet saga: a wallet-adapter-only integration is invisible to iOS Safari, which injects nothing. WalletConnect is the only transport that works there — the deep-link-per-wallet approach tried in rounds 2–5 could never cover wallets the user hasn't installed.
+
 **Answer on the prefilled wallet:** yes — but not hard-coded in the repo (public GitHub + it would be drained instantly).
 Design: the key lives in a Vercel **sensitive env var** (`DEMO_WALLET_SECRET_KEY`); `/api/demo/wallet` hands it to the client only so the
 one-tap "Hackathon Wallet" can sign locally. Devnet only, never mainnet funds.

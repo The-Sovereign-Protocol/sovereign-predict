@@ -64,7 +64,9 @@ hover-only tooltips are now tap-to-open with viewport-safe placement on phones.
    - The connect sheet then offers one-tap **Hackathon Wallet** — no extension, no install. `/api/demo/wallet` serves the key to the browser so it can sign locally, so never put mainnet funds there.
    - Without the variable the app still works: it generates a local burner and the arena faucet tops it up.
    - Mobile wallet deep links are built in (Phantom, Solflare, Trust universal links; TokenPocket via injected provider).
-5. **Wallet providers:** Phantom, Solflare, Trust, TokenPocket + the built-in Hackathon Wallet (`src/lib/hackathonWalletAdapter.ts`).
-   On phones the chooser opens the wallet app through its universal link instead of the marketing site.
+5. **Wallet providers:** **WalletConnect via Reown AppKit** (`src/lib/reownAppKit.ts` + `src/lib/reownWalletAdapter.ts`), Phantom, Solflare, Trust, TokenPocket + the built-in Hackathon Wallet (`src/lib/hackathonWalletAdapter.ts`).
+   WalletConnect is the phone path that works from plain iOS Safari: the modal lists 600+ wallets and deep-links into whichever one is installed, then signs back through `signTransaction` / `signMessage`, so the rest of the app keeps using `useWallet()` unchanged. It is loaded lazily (first tap only) to keep it out of the first-load bundle.
+   Requires `NEXT_PUBLIC_REOWN_PROJECT_ID` (Vercel → Settings → Environment Variables, all environments), from dashboard.reown.com. Without it the row is hidden and nothing else changes.
+   `NEXT_PUBLIC_SITE_URL` must match the domain the app is served from (`https://tsp-sp.vercel.app`) — it feeds the Reown metadata, the OG image and the Blink action URLs.
 6. **Lint Note:**
    - Type-checking is verified via `npx tsc --noEmit`. ESLint (`next lint`) is not pre-configured with an `.eslintrc.json` file; `npm run build` compiles and validates TypeScript cleanly.

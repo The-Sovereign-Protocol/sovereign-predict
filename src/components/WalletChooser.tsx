@@ -5,13 +5,22 @@ import { createPortal } from 'react-dom';
 import { useWallet } from '@solana/wallet-adapter-react';
 import { AlertTriangle, Check, Copy, ExternalLink, Loader2, ShieldCheck, Smartphone, X } from 'lucide-react';
 import { HACKATHON_WALLET_NAME } from '@/lib/hackathonWalletAdapter';
+import { REOWN_WALLET_NAME } from '@/lib/reownWalletAdapter';
+import { isReownConfigured } from '@/lib/reownAppKit';
 
 interface WalletChooserProps {
   open: boolean;
   onClose: () => void;
 }
 
-type WalletId = 'hackathon' | 'mwa' | 'phantom' | 'solflare' | 'trust' | 'tokenpocket';
+type WalletId =
+  | 'hackathon'
+  | 'reown'
+  | 'mwa'
+  | 'phantom'
+  | 'solflare'
+  | 'trust'
+  | 'tokenpocket';
 
 interface WalletOption {
   id: WalletId;
@@ -39,6 +48,13 @@ const OPTIONS: WalletOption[] = [
     hint: 'No extension · Devnet demo key · signs on this device',
     adapterName: HACKATHON_WALLET_NAME,
     glyph: '⚡',
+  },
+  {
+    id: 'reown',
+    label: 'WalletConnect',
+    hint: 'Phantom, Solflare, Backpack, 600+ wallets — scan or tap to open',
+    adapterName: REOWN_WALLET_NAME,
+    glyph: '🔗',
   },
   {
     id: 'mwa',
@@ -96,6 +112,7 @@ export function WalletChooser({ open, onClose }: WalletChooserProps) {
   const [mounted, setMounted] = useState(false);
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const connectedRef = useRef(false);
+  const walletRef = useRef(wallet);
   // True only after the user taps a wallet in THIS sheet. Without it, opening
   // the sheet while already connected closed it again 250 ms later.
   const attemptedRef = useRef(false);
@@ -104,7 +121,8 @@ export function WalletChooser({ open, onClose }: WalletChooserProps) {
   useEffect(() => {
     connectedRef.current = connected;
     connectingRef.current = connecting;
-  }, [connected, connecting]);
+    walletRef.current = wallet;
+  }, [connected, connecting, wallet]);
 
   useEffect(() => {
     setMounted(true);
@@ -173,6 +191,25 @@ export function WalletChooser({ open, onClose }: WalletChooserProps) {
     setError(null);
     attemptedRef.current = true;
 
+    // WalletConnect owns its own modal (QR + wallet list + deep links), so the
+    // sheet gets out of the way and AppKit takes over the screen.
+    if (option.id === 'reown' && option.adapterName) {
+      select(option.adapterName as never);
+      setTimeout(onClose, 350);
+      // wallet-adapter only reads the freshly selected wallet on the next
+      // render; nudge the connection if nothing happened after a beat.
+      setTimeout(() => {
+        if (
+          walletRef.current?.adapter.name === REOWN_WALLET_NAME &&
+          !connectedRef.current &&
+          !connectingRef.current
+        ) {
+          void connect().catch(() => undefined);
+        }
+      }, 1200);
+      return;
+    }
+
     if (canConnectInPage && option.adapterName) {
       setBusy(option.id);
       select(option.adapterName as never);
@@ -217,6 +254,8 @@ export function WalletChooser({ open, onClose }: WalletChooserProps) {
   // universal link. TokenPocket/Trust deeplinks are unreliable (Trust returns
   // "deeplink failed"), so they appear only when the app injects its provider.
   const visible = OPTIONS.filter((o) => {
+    // WalletConnect needs a Reown project id at build time.
+    if (o.id === 'reown') return isReownConfigured();
     if (o.id === 'mwa') return readiness.has('Mobile Wallet Adapter');
     if (o.id === 'trust' || o.id === 'tokenpocket') return readiness.has(o.adapterName ?? '');
     return true;

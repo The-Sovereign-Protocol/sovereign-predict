@@ -10,6 +10,7 @@ import {
   TrustWalletAdapter,
 } from '@solana/wallet-adapter-wallets';
 import { HackathonWalletAdapter } from '@/lib/hackathonWalletAdapter';
+import { ReownWalletAdapter } from '@/lib/reownWalletAdapter';
 import { ClusterMode, RPC_ENDPOINTS } from '@/lib/constants';
 import '@solana/wallet-adapter-react-ui/styles.css';
 
@@ -48,6 +49,9 @@ export function SolanaWalletProvider({ children }: { children: React.ReactNode }
     () => [
       // Zero-install demo signer first so judges never hit a wallet wall.
       new HackathonWalletAdapter(),
+      // WalletConnect via Reown AppKit: the only path that reaches a wallet app
+      // from plain iOS Safari without the wallet being installed/injected.
+      new ReownWalletAdapter(),
       new PhantomWalletAdapter(),
       new SolflareWalletAdapter(),
       new TrustWalletAdapter(),
