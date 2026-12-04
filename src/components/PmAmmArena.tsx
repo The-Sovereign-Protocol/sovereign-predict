@@ -126,6 +126,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
   const [alert, setAlert] = useState<AlertSpec | null>(null);
   const [tradeResult, setTradeResult] = useState<AlertSpec | null>(null);
   const [lastTiming, setLastTiming] = useState<{ sentMs: number; confirmedMs: number | null } | null>(null);
+  const [lastReceipt, setLastReceipt] = useState<{ title: string; sig: string; at: string } | null>(null);
   const [pendingSecs, setPendingSecs] = useState(0);
 
   const fmt = (n: number) => n.toLocaleString('en-US', { maximumFractionDigits: 2 });
@@ -181,6 +182,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       signature: string,
       extra?: string
     ) => {
+      setLastReceipt({ title: headline, sig: signature, at: new Date().toLocaleTimeString() });
       setTradeResult({
         kind: 'success',
         title: headline,
@@ -528,6 +530,15 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       return `Program Error ${mapped.code} (${mapped.name}): ${mapped.msg || 'Transaction rejected'}`;
     }
     const raw = err instanceof Error ? err.message : 'Transaction failed';
+    if (/Program failed to complete/i.test(raw)) {
+      return 'The pool ran out of compute for that size — the price moved between your quote and the send. Try a smaller amount or press Buy again.';
+    }
+    if (/Blockhash not found|block height exceeded/i.test(raw)) {
+      return 'The transaction expired before it reached the cluster. Press the button again — it will build a fresh one.';
+    }
+    if (/insufficient (lamports|funds)/i.test(raw)) {
+      return 'Not enough balance for this trade plus fees. Top up the devnet wallet and retry.';
+    }
     if (
       raw.includes('<!DOCTYPE') ||
       raw.includes('<html') ||
@@ -606,7 +617,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       setTxPending(null);
       if (outcome === 'success') {
         pushReceipt(`${signatureLabel} · landed after a slow confirm`, sig);
-        pushStatus({ kind: 'ok', text: `${signatureLabel} landed on-chain — the client confirm timed out, the transaction did not.`, sig });
+        pushStatus({ kind: 'ok', text: `${signatureLabel} — landed on-chain. The app's confirmation timer gave up; the transaction did not.`, sig });
         await Promise.all([refreshMarkets(true), refreshBalances(), refreshSelectedPosition()]);
         return 'landed';
       }
@@ -655,57 +666,39 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
     setTxPending('Signing swap…');
     pushStatus(null);
     try {
-      // Fast path: build the swap ourselves so the signature can be shown the
-      // moment it is accepted, instead of after a 30 s confirmation poll.
-      const signerPubkey = signerMode === 'adapter' ? wallet.publicKey : burner?.publicKey;
-      if (!signerPubkey) throw new Error('No signer available — reconnect the wallet.');
-
-      const readClient = PmAmmClient.readOnly(devnetConn, PM_AMM_PROGRAM_ID, PM_AMM_DEVNET_MUSDC_MINT);
-      const swapIx = await readClient.ix.swap({
-        signer: signerPubkey,
-        market: selectedMarket.publicKey,
-        direction,
-        amountIn: quotePreview.rawIn,
-        minOutput: quotePreview.minOut,
-        // Passing the creator skips an extra market fetch inside the builder.
-        creatorAuthority: new PublicKey(selectedMarket.decoded.authority),
-      });
-
-      const { blockhash } = await devnetConn.getLatestBlockhash('confirmed');
-      const tx = new Transaction().add(swapIx);
-      tx.feePayer = signerPubkey;
-      tx.recentBlockhash = blockhash;
-
-      if (signerMode === 'adapter') {
-        if (!wallet.signTransaction) throw new Error('Wallet cannot sign transactions.');
-        await wallet.signTransaction(tx);
-      } else {
-        if (!burner) throw new Error('Local signer not ready yet.');
-        tx.sign(burner);
-      }
-
+      // Use the SDK's send path: it prepends the compute-budget limit and any
+      // missing token-account creates. Hand-rolling the transaction skipped
+      // both and made every swap fail with "Program failed to complete".
+      const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
       setTxPending('Submitting to Solana…');
-      const sendStarted = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      const sig = await devnetConn.sendRawTransaction(tx.serialize(), { maxRetries: 3 });
-      const sentMs = Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - sendStarted);
-      setTxPending('Confirming…');
+      const sig = await client.send.swap(
+        selectedMarket.publicKey,
+        direction,
+        quotePreview.rawIn,
+        quotePreview.minOut
+      );
+      const elapsedMs = Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - started);
+      setLastTiming({ sentMs: elapsedMs, confirmedMs: null });
+      const sentMs = elapsedMs;
+      const confirmedMs = elapsedMs;
 
-      pushStatus({ kind: 'ok', text: `Submitted in ${(sentMs / 1000).toFixed(2)}s — confirming…`, sig: String(sig) });
-
-      const confirmStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      const settled = await confirmSignatureOutcome(devnetConn, String(sig), { timeoutMs: 30_000, pollMs: 400 });
-      const confirmedMs = Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - confirmStart);
-      setLastTiming({ sentMs, confirmedMs: settled.outcome === 'success' ? confirmedMs : null });
-      if (settled.outcome === 'failed') {
-        throw new Error(`Rejected on-chain: ${settled.error ?? 'transaction failed'}`);
-      }
       const done = describeSwap(direction, Number(amountInput), quotePreview.outHuman, selectedMarket.decoded.name);
       pushStatus({ kind: 'ok', text: `${done.title} — confirmed in ${(confirmedMs / 1000).toFixed(2)}s.`, sig: String(sig) });
       showReceipt(
         done.title,
         done.body,
         String(sig),
-        `Fee ${quotePreview.feeHuman.toFixed(4)} mUSDC · YES price after swap ${(quotePreview.priceAfter * 100).toFixed(2)}%\nSubmitted in ${(sentMs / 1000).toFixed(2)}s · confirmed in ${(confirmedMs / 1000).toFixed(2)}s`
+        [
+          `Fee ${quotePreview.feeHuman.toFixed(4)} mUSDC · pool YES price now ${(quotePreview.priceAfter * 100).toFixed(2)}%`,
+          direction === 'usdcToYes'
+            ? `Your YES balance: ${(userPos.yes + quotePreview.outHuman).toFixed(2)} YES`
+            : direction === 'usdcToNo'
+              ? `Your NO balance: ${(userPos.no + quotePreview.outHuman).toFixed(2)} NO`
+              : null,
+          `Completed in ${(sentMs / 1000).toFixed(2)}s`,
+        ]
+          .filter(Boolean)
+          .join('\n')
       );
       await Promise.all([refreshMarkets(true), refreshBalances(), refreshSelectedPosition()]);
     } catch (err) {
@@ -838,7 +831,22 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       );
       await Promise.all([refreshMarkets(true), refreshBalances()]);
     } catch (err) {
-      await settleTxFailure(err, `Creating "${cleanName}"`);
+      const outcome = await settleTxFailure(err, `Creating "${cleanName}"`);
+      if (outcome !== 'failed') {
+        setCreateOpen(false);
+        await refreshMarkets(true);
+        setTradeResult({
+          kind: 'info',
+          title: `"${cleanName}" is being written to devnet`,
+          message:
+            'The deploy transactions reached the cluster; only the client-side confirmation gave up. The market list was just refreshed. If it is not in Open Markets yet, press Sync Chain — and do not deploy the same question twice.',
+          detail: extractSignatureFromError(err) ?? 'No signature returned',
+          actions: [
+            { label: 'Sync chain now', onClick: () => void refreshMarkets(true), tone: 'primary' },
+            { label: 'Close', tone: 'ghost' },
+          ],
+        });
+      }
     } finally {
       setTxPending(null);
     }
@@ -1359,10 +1367,9 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
                 </div>
                 {lastTiming && (
                   <p className="mt-1 font-mono text-[9px] text-slate-500">
-                    Last swap: submitted in {(lastTiming.sentMs / 1000).toFixed(2)}s
-                    {lastTiming.confirmedMs !== null
-                      ? ` · confirmed in ${(lastTiming.confirmedMs / 1000).toFixed(2)}s`
-                      : ' · confirmation pending'}
+                    Last swap: {lastTiming.confirmedMs !== null
+                      ? `submitted in ${(lastTiming.sentMs / 1000).toFixed(2)}s · confirmed in ${(lastTiming.confirmedMs / 1000).toFixed(2)}s`
+                      : `signed, sent and confirmed in ${(lastTiming.sentMs / 1000).toFixed(2)}s`}
                   </p>
                 )}
               </div>
@@ -1452,6 +1459,23 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
                 <Zap className="h-4 w-4" />
                 {txPending ? `${txPending}${pendingSecs > 0 ? ` ${pendingSecs}s` : ''}` : activeDirMeta.label}
               </button>
+
+              {lastReceipt && (
+                <div className="mt-2 flex items-center justify-between gap-2 rounded-xl border border-[#14F195]/35 bg-[#14F195]/10 px-3 py-2">
+                  <span className="min-w-0 truncate font-mono text-[10px] font-bold text-[#14F195]">
+                    ✓ {lastReceipt.title}
+                    <span className="ml-1.5 font-normal text-[#14F195]/70">{lastReceipt.at}</span>
+                  </span>
+                  <a
+                    href={solscanTxUrl(lastReceipt.sig, 'devnet')}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="shrink-0 rounded-lg border border-[#14F195]/40 px-2 py-1 font-mono text-[10px] font-bold text-[#14F195]"
+                  >
+                    Proof ↗
+                  </a>
+                </div>
+              )}
 
               {selectedMarket.decoded.resolved && (
                 <button

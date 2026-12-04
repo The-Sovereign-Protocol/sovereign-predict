@@ -285,6 +285,15 @@ The two-ways-to-connect rule, written down so it doesn't drift again: **(1) Wall
 | **D42** | Portfolio transaction history must prove a trade is real | `TradeRecordEntry` gained `signature` + `cluster`. On-chain pm-AMM fills now write a row tagged **`pm-AMM Devnet`** with a clickable signature; everything that never touched the chain is explicitly tagged **"paper · not on-chain"** — the two can no longer be confused. The right-rail trade record in the terminal shows the same tag. |
 
 
+### Round 15 — my fast path broke swaps; reverted
+
+| # | Symptom | Cause | Fix |
+| --- | --- | --- | --- |
+| **D63** | Every swap now fails instantly: *"Error processing Instruction 0: Program failed to complete"* | The round-14 fast path hand-built the transaction and **dropped two things the SDK's `send.*` adds**: the `ComputeBudgetProgram.setComputeUnitLimit` pre-instruction and the missing token-account creates. Without the CU bump the pool runs out of compute; without the ATA create the accounts do not exist | Reverted to `client.send.swap()`, which prepends both. Timing stays on screen (`signed, sent and confirmed in X s`) — correctness first, speed second. |
+| **D64** | "No indicator shows that it landed" | Success only appeared in a modal and a banner at the top of the page | A persistent **✓ Bought 20.78 YES · 3:19:52 AM · Proof ↗** strip now sits directly under the execute button, plus the receipt lists the new YES/NO balance. |
+| **D65** | Market creation froze at ~30 s with a notice nobody understood | Creation is several transactions; the last one timed out client-side although it landed, and the flow dead-ended | On a timed-out create the sheet closes, the market list refreshes, and a plain notice explains the market is being written and to press **Sync chain** rather than deploying the same question twice. |
+| **D66** | Raw Anchor/log dumps in the error popup | — | `formatSdkError` now translates the three common families: out-of-compute ("the price moved between quote and send — try again"), expired blockhash ("press again, it rebuilds"), and insufficient funds. |
+
 ### Round 14 — Solana speed, not app speed
 
 | # | Symptom | Cause | Fix |
