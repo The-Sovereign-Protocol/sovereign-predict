@@ -158,7 +158,7 @@
 | Deployed revision | branch `arena/7a34e4bc-sovereign-predict` @ `95de1f9` (production target) |
 | Builds | `dpl_2bhThXX…` 117 s → READY · rebuild with env `dpl_2vYN87…` 69 s → READY |
 | Env vars | `NEXT_PUBLIC_SITE_URL=https://sovereign-predict-iota.vercel.app` (production/preview/dev) |
-| Protection | none — anonymous GET works (SSO is bypassed for the production alias) |
+| Protection | no login wall observed — anonymous GET of `/`, `/glossary`, `/api/actions/pm-amm` all succeed |
 
 **Verified from outside the sandbox (real network):**
 
