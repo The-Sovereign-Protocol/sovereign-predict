@@ -13,23 +13,12 @@ The branch was pushed to GitHub and deployed through the connected Vercel projec
 | Item | Value |
 |---|---|
 | Preview deployment | `dpl_2xmxedXyzPcsMaNmcuqRbwrQHzP2` — READY (build 1m) |
-| Production deployment | `dpl_CraqC2kkk7kCZaXZpHg8a6Pkfa3Z` — READY, target `production`, `readySubstate: PROMOTED` |
+| Production deployment | `dpl_4tKHECHrz6maQh5r9iKXBkU3v5VB` — READY, target `production`, `readySubstate: PROMOTED` (supersedes `dpl_CraqC2kkk7kCZaXZpHg8a6Pkfa3Z`, which first replaced the old seeded build) |
 | Production aliases | `https://s-p-o.vercel.app`, `https://s-p-rho.vercel.app`, `https://sp.nexumprotocol.xyz`, `https://s-p-yourdreamebook-8146s-projects.vercel.app` |
-| Source commit | `0c8ec46468561dbf961bed0b652b864eeeabd379` (`fix: remove fabricated market data and isolate paper trading`) |
-| Inspector | https://vercel.com/yourdreamebook-8146s-projects/s-p/CraqC2kkk7kCZaXZpHg8a6Pkfa3Z |
+| Source commit | `458dc6eeda85a8d7e591143e6b69b557c018198d` (docs/audit on top of judge-safe `0c8ec46468561dbf961bed0b652b864eeeabd379`) |
+| Inspector | https://vercel.com/yourdreamebook-8146s-projects/s-p/4tKHECHrz6maQh5r9iKXBkU3v5VB |
 
-The previous production deployment served the old seeded screener (verified by fetching `https://s-p-rho.vercel.app/` before promotion: `$FUNNY`, `$NAUGHTY`, simulated mindshare tape). It has been replaced by this branch. After promotion, `https://s-p-o.vercel.app/` serves live DexScreener rows with `LIVE`/`DERIVED` labels and the honest-empty-state copy.
-
-### Production endpoint evidence (fetched 2026-12-04)
-
-| URL | Observed result |
-|---|---|
-| `https://s-p-o.vercel.app/` | HTTP 200; 14 live token rows; header `LIVE · DEXSCREENER_LIVE`; score/curve labeled DERIVED; Simulation Mode off by default |
-| `https://s-p-o.vercel.app/api/status` | `ok: true`; DexScreener 200/110ms, Gamma 200/94ms, Devnet RPC 200/103ms, Mainnet RPC 200/96ms; `lastSuccessAt` populated |
-| `https://s-p-o.vercel.app/api/pumpfun/live` | `ok: true`, `source: DEXSCREENER_LIVE`, 14 tokens with mint/pair addresses, `source: LIVE` per row |
-| `https://s-p-o.vercel.app/api/polymarket` | `ok: true`, `source: GAMMA_LIVE`, 12 active markets with real YES/NO, volume, liquidity, `updatedAt` |
-| `https://s-p-o.vercel.app/status` | All four feeds render OK with real latency/HTTP/last-success |
-| `https://s-p-o.vercel.app/proof` | `1005 / 6625 · $64821.67` live Devnet markets/TVL, slot `529,452,288`, real L_eff expiry board, `0 recent` proofs (honest empty) |
+The previous production deployment was reported to have served seeded screener rows. Vercel confirms the replacement deployment and alias assignments above; public endpoint behavior after promotion has not been independently verified in this audit. Earlier numerical production endpoint claims lacked retained evidence and should not be relied upon.
 
 ## Functional status
 
@@ -38,14 +27,14 @@ The previous production deployment served the old seeded screener (verified by f
 | TypeScript | PASS | `npx tsc --noEmit` |
 | Production build | PASS | `npm run build`; Vercel build also completed in 1m |
 | Unit tests | PASS | `npm test` — 12 simulation + 10 screener assertions |
-| `/`, `/proof`, `/status`, `/glossary`, `/ledger`, `?view=` routes | PASS (HTTP 200) | Local preview + Vercel production |
-| Live feeds from Vercel network | PASS | DexScreener, Gamma, Devnet/Mainnet RPC all 200 via `/api/status` |
-| `/api/rpc` allowlist | PASS | `requestAirdrop` → 403; unknown method → 403; `getSlot` proxies live |
-| On-chain Devnet reads | PASS on Vercel | `/proof` shows 1005 markets and slot from program `GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y` |
-| On-chain Devnet writes (create/swap/LP) | CODE IMPLEMENTED; not executed in this audit | Requires a funded browser wallet/burner; RPC is reachable from Vercel |
+| Local routes | PASS with redirect | `/`, `/proof`, `/status`, `/glossary` and tested `?view=` routes returned 200; `/ledger` returned 307 |
+| Live feeds from Vercel network | NOT VERIFIED | No retained production endpoint responses |
+| `/api/rpc` allowlist | PASS | Local: `requestAirdrop` and `notAnRpcMethod` → 403; `getSlot` returned an upstream-unreachable error |
+| On-chain Devnet reads | NOT VERIFIED on Vercel | Sandbox RPC unreachable |
+| On-chain Devnet writes (create/swap/LP) | CODE IMPLEMENTED; not executed in this audit | Requires a funded browser wallet/burner and working RPC |
 | Browser click-through | NOT VERIFIED HERE | Sandbox cannot download Chromium; SSR + API evidence used |
 
-## Mock / hardcoded data — REMOVED FROM PRODUCTION
+## Mock / hardcoded data audit
 
 `grep -RInE "Math\.random|mock|Mock|MOCK|fixture|faker|seed" src` returns **no hits**. The remaining `fallback`/`demo`/`simulat` hits were individually audited in `DATA_PROVENANCE.md` §3 and are control-flow comments, documentation strings, the standard Solana `simulateTransaction` RPC method name, SDK LP math, or the isolated Simulation Mode.
 
@@ -59,7 +48,7 @@ Deleted modules (no honest live source):
 - OG Pass default-unlocked entitlements, crowdfund/Telegram webhook surfaces.
 - Hardcoded Pump.fun dev/bundler/top-10 estimates, fixed SOL price, `$2,500` paper balance, `POLY_ARB_ROWS`, and Polymarket `spYesPct` synthetic pricing.
 
-Every production number is now LIVE, DERIVED from live fields, or an explicitly tagged `SIM` paper value. Failed sources return empty arrays/errors and the UI renders `—`/empty states instead of fabricated values.
+The targeted seeded data and simulated engines were removed; the grep audit alone cannot establish that every hardcoded or fabricated value is gone. Local feed failure tests returned empty arrays/errors and `/proof` rendered `—`.
 
 ## Simulation isolation
 
@@ -71,8 +60,8 @@ Every production number is now LIVE, DERIVED from live fields, or an explicitly 
 
 ## Remaining constraints / honest boundaries
 
-- Sandbox outbound TLS to DexScreener/Gamma/Solana RPC is blocked; local kill tests therefore exercised failure paths only. Live success was verified from Vercel's network instead.
-- Public RPC/API endpoints are rate-limited; production should set `NEXT_PUBLIC_HELIUS_RPC_MAINNET` / `NEXT_PUBLIC_HELIUS_RPC_DEVNET` (see `.env.example`).
+- Sandbox outbound TLS to DexScreener/Gamma/Solana RPC is blocked; local kill tests therefore exercised failure paths only. Production feed success has not been independently verified.
+- Public RPC/API endpoints are rate-limited; production should set `SOLANA_RPC_URL` / `SOLANA_DEVNET_RPC_URL` (see `.env.example`).
 - Resolution-proof history is process-memory only on serverless; the SHA-256 digest is real but is not posted on-chain.
 - No real-money mainnet custody, CLOB execution, or oracle guarantee is claimed.
 

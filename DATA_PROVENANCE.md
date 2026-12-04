@@ -101,20 +101,9 @@ Test files contain test inputs only; they are not imported by production code.
 
 Existing Vercel project `s-p` (`prj_3ZZsCwKD5bmHSjtc8Hack0CD1gb8`) previously served base commit `2289219c3681d9dfa11a37b7bc6493f3428d11a7` at `https://s-p-rho.vercel.app`. A direct fetch before promotion confirmed it still rendered seeded screener rows (`$FUNNY`, `$NAUGHTY`, simulated mindshare tape), so it was not judge-safe.
 
-The branch was pushed to `origin/arena/c04395ce-sovereign-predict`. Verified deployments from commit `0c8ec46468561dbf961bed0b652b864eeeabd379`:
+The branch was pushed to `origin/arena/c04395ce-sovereign-predict`. Vercel reports the following deployments:
 
 - Preview `dpl_2xmxedXyzPcsMaNmcuqRbwrQHzP2` — READY.
-- Production `dpl_CraqC2kkk7kCZaXZpHg8a6Pkfa3Z` — READY, `target: production`, `readySubstate: PROMOTED`, aliases `s-p-o.vercel.app`, `s-p-rho.vercel.app`, `sp.nexumprotocol.xyz`.
+- Production `dpl_4tKHECHrz6maQh5r9iKXBkU3v5VB` (commit `458dc6e`) — READY, `target: production`, `readySubstate: PROMOTED`, aliases `s-p-o.vercel.app`, `s-p-rho.vercel.app`, `sp.nexumprotocol.xyz`. It supersedes `dpl_CraqC2kkk7kCZaXZpHg8a6Pkfa3Z` (commit `0c8ec46`), which first replaced the old seeded build.
 
-Production endpoint results (fetched 2026-12-04):
-
-| Endpoint | Result |
-|---|---|
-| `/` | HTTP 200, 14 live token rows, `LIVE · DEXSCREENER_LIVE`, DERIVED score/curve labels, Simulation off by default |
-| `/api/status` | `ok: true`; DexScreener 200/110ms, Gamma 200/94ms, Devnet RPC 200/103ms, Mainnet RPC 200/96ms |
-| `/api/pumpfun/live` | `ok: true`, `DEXSCREENER_LIVE`, per-row `source: LIVE` with real mint/pair addresses |
-| `/api/polymarket` | `ok: true`, `GAMMA_LIVE`, 12 real active markets, `updatedAt` present |
-| `/status` | Four feeds OK with latency, HTTP status, and last-success timestamps |
-| `/proof` | `1005 / 6625 · $64821.67` live Devnet markets/TVL, slot `529,452,288`, real L_eff board, `0 recent` proofs |
-
-This proves the sandbox TLS block is environmental: the same code reaches DexScreener, Gamma, and Solana RPC successfully from Vercel's network. No fallback data was needed or used.
+Public endpoint behavior after promotion has not been independently verified in this audit. Earlier numerical production endpoint claims lacked retained evidence and should not be relied upon. The READY/PROMOTED status confirms deployment and alias assignment, not that live upstream integrations are functioning.
