@@ -16,8 +16,10 @@
 | Build gate | `npm run build` = **PASS** · `npx tsc --noEmit` = **PASS** |
 | Bundle | First Load JS `337 kB` (`/` route `146 kB`) |
 | Smoke tests | `/` 200 · `/glossary` 200 · `/api/actions/pm-amm` 200 (graceful) · `/api/rpc` 200 JSON |
+| **Live deploy** | **https://sovereign-predict-iota.vercel.app** — production `READY`, public (no auth wall) |
+| Deploy mode | **Manual only** (`vercel.json` → `git.deploymentEnabled: false`, project `createDeployments: disabled`) — pushes never spend a build |
 | Blockers | None blocking submission · real Devnet signing can only be verified on a networked host |
-| Next action | Eyeball the live preview at 375 px, set `SOLANA_DEVNET_RPC_URL` on Vercel, record the 60 s demo |
+| Next action | Open the live URL on your phone, record the 60 s demo, optional: add a Helius key as `SOLANA_DEVNET_RPC_URL` |
 
 **Legend:** ✅ done · 🟨 in progress · ⬜ todo · ⚠️ risk · ❌ failed/blocked · 🧪 needs device check
 
@@ -87,9 +89,11 @@
 | --- | --- | --- | --- |
 | 5.1 | In-app **Blink preview** + shareable receipts | ✅ | arena modal + copy share text; portfolio "PnL card"; Blink API degrades to 200 |
 | 5.2 | README judge script | ✅ | 60-second demo + plain-English notes |
-| 5.3 | `vercel.json` auto-deploy | ✅ | `deploymentEnabled: true` |
+| 5.3 | `vercel.json` deploy policy | ✅ | **manual only**: `deploymentEnabled: false` (+ Vercel project `createDeployments: disabled`); never burns a build on a push |
+| 5.6 | First production deploy | ✅ | `dpl_2bhThXX…` → `READY` in 117 s; alias `sovereign-predict-iota.vercel.app`; public SSR verified |
+| 5.7 | `NEXT_PUBLIC_SITE_URL` wired | ✅ | env var set to the public domain, rebuild -> Blink/OG/receipt URLs point at the live host |
 | 5.4 | Build / typecheck clean | ✅ | see scoreboard |
-| 5.5 | 375 px & 1440 px visual QA | 🧪 | **no headless browser in sandbox** — responsive code reviewed, SSR smoke-tested; needs your eyes on the preview |
+| 5.5 | 375 px & 1440 px visual QA | 🧪 | **no headless browser in sandbox** — responsive code reviewed, SSR smoke-tested; needs your eyes on the **live Vercel URL** |
 
 ---
 
@@ -126,9 +130,9 @@
 
 ## 5. What to do next (your queue, in order)
 
-1. **Look at the preview** on a phone (375 px) and desktop (1440 px). Check: hero → radar → cards → sheet, no horizontal scroll.
+1. **Open https://sovereign-predict-iota.vercel.app on your phone** (375 px) and on desktop (1440 px). Check: hero → radar → cards → sheet, no horizontal scroll.
 2. **Tap the 3-step demo bar**, then *Portfolio*, then *pm-AMM* — confirm the flow feels one-handed.
-3. On Vercel set `SOLANA_DEVNET_RPC_URL` (Helius) so live pools, airdrops and Blinks resolve.
+3. Optional but recommended: add a Helius key as `SOLANA_DEVNET_RPC_URL` in Vercel → Settings → Environment Variables, then redeploy. The public Devnet RPC already works (live pool + 200 Blink verified), Helius just removes rate limits.
 4. Record the **60-second demo**: radar → safe size → shock test → execute → portfolio → pm-AMM/Blink.
 5. If anything looks off, log it here as F6 and ping me with the screenshot.
 

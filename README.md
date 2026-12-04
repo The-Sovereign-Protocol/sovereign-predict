@@ -53,8 +53,11 @@ hover-only tooltips are now tap-to-open with viewport-safe placement on phones.
    ```
 2. **Environment Variables (`.env.example`):**
    - Set `SOLANA_RPC_URL`, `SOLANA_DEVNET_RPC_URL` (Helius recommended), `SOLSCAN_API_KEY` (optional Solscan Pro v2 token holder & alpha wallet enrichment), and optionally `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `HELIUS_WEBHOOK_SECRET`, `NEXT_PUBLIC_SITE_URL` in Vercel.
-3. **`vercel.json`:**
-   - `"git": { "deploymentEnabled": true }` — this standalone repo auto-deploys on every push to `main`.
+   - `NEXT_PUBLIC_SITE_URL` is baked into Blink action URLs, the OG image and receipt links. Production uses `https://sovereign-predict-iota.vercel.app`; if you attach a custom domain, change this var and redeploy.
+3. **`vercel.json` — manual deploys only:**
+   - `"git": { "deploymentEnabled": false }` — this repo **never** auto-builds on push, on purpose. A day of small fixes cannot burn the Hobby plan's daily build quota.
+   - Ship with `vercel --prod` (or the Vercel dashboard **Deploy** button). Never re-enable `deploymentEnabled` without a reason.
+   - Live production: **https://sovereign-predict-iota.vercel.app**
    - Set `SOLANA_DEVNET_RPC_URL` (Helius recommended) so the pm-AMM arena and Blink actions resolve pools reliably in production.
 4. **Lint Note:**
    - Type-checking is verified via `npx tsc --noEmit`. ESLint (`next lint`) is not pre-configured with an `.eslintrc.json` file; `npm run build` compiles and validates TypeScript cleanly.
