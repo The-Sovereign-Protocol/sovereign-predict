@@ -276,6 +276,14 @@ The two-ways-to-connect rule, written down so it doesn't drift again: **(1) Wall
 | **D39** | Balance next to the button | The ticket now shows **Available balance** directly above the execute CTA, turning red with "Insufficient balance" when the amount exceeds it. |
 | **D40** | Sheet floated centre; desktop scrolled up on execute | Trade sheet is now a **full-height panel** starting at the top (`100dvh`, safe-area padding) instead of a centred/bottom card. Desktop `openTicketSheet()` only scrolls when the rail is genuinely off-screen, so executing no longer yanks the page upward. |
 
+
+### Round 9 — proof of transaction
+
+| # | Ask | Result |
+| --- | --- | --- |
+| **D41** | A confirmed devnet trade must show its signature with a Solscan link | The success toast now carries the signature (`5Kd3…9xQp`) plus a **"Proof on Solscan"** button. `src/lib/explorer.ts` builds every explorer URL so devnet links always include `?cluster=devnet`. |
+| **D42** | Portfolio transaction history must prove a trade is real | `TradeRecordEntry` gained `signature` + `cluster`. On-chain pm-AMM fills now write a row tagged **`pm-AMM Devnet`** with a clickable signature; everything that never touched the chain is explicitly tagged **"paper · not on-chain"** — the two can no longer be confused. The right-rail trade record in the terminal shows the same tag. |
+
 **Answer on the prefilled wallet:** yes — but not hard-coded in the repo (public GitHub + it would be drained instantly).
 Design: the key lives in a Vercel **sensitive env var** (`DEMO_WALLET_SECRET_KEY`); `/api/demo/wallet` hands it to the client only so the
 one-tap "Hackathon Wallet" can sign locally. Devnet only, never mainnet funds.

@@ -105,6 +105,7 @@ import {
   subscribePmAmmPools,
 } from '@/lib/pmAmmStore';
 import { BinaryPosition, TradeRecordEntry } from '@/lib/portfolioTypes';
+import { shortSignature, solscanTx } from '@/lib/explorer';
 import { HeaderBar, HeaderTab } from './HeaderBar';
 import { TermBadge } from './TermBadge';
 import { ExitPlanPanel } from './ExitPlanPanel';
@@ -1107,11 +1108,32 @@ export function TradingTerminal() {
         setOrderFeedback(
           `pm-AMM Devnet swap confirmed on ${selectedPool?.name ?? activePool.publicKey.toBase58().slice(0, 8)}: ${String(sig).slice(0, 12)}…`
         );
+        const sigStr = String(sig);
+        // Record the on-chain fill with its signature so Portfolio can prove it.
+        setTradeRecord((prev) => [
+          {
+            id: `tr-${Date.now()}`,
+            timestamp: new Date().toLocaleTimeString([], {
+              hour: '2-digit',
+              minute: '2-digit',
+              second: '2-digit',
+            }),
+            engine: 'pm-AMM Devnet',
+            asset: (selectedPool?.name ?? 'pm-AMM pool').slice(0, 34),
+            action: `BUY ${binarySide}`,
+            amountUsd: sizeUsd,
+            fillLabel: `on-chain · ${shortSignature(sigStr)}`,
+            signature: sigStr,
+            cluster: 'devnet',
+          },
+          ...prev,
+        ]);
         toast.settle(
           pendingId,
           'success',
           'Trade confirmed on Devnet',
-          `${binarySide} · $${sizeUsd} · ${String(sig).slice(0, 12)}…`
+          `${binarySide} · $${sizeUsd} · sig ${shortSignature(sigStr)}`,
+          { href: solscanTx(sigStr, 'devnet'), label: 'Proof on Solscan' }
         );
         setQuickStartMark(3);
         await refreshBurner();
@@ -2858,9 +2880,26 @@ export function TradingTerminal() {
                     key={tr.id}
                     className="flex items-center justify-between gap-2 rounded-lg border border-white/5 bg-black/25 px-2.5 py-1.5 font-mono text-[10px] tabular-nums"
                   >
-                    <div className="min-w-0 truncate text-slate-200">
-                      <span className="text-slate-500">[{tr.timestamp}]</span>{' '}
-                      <strong className="text-[#00F0FF]">{tr.action}</strong> {tr.asset} · {tr.fillLabel}
+                    <div className="min-w-0 text-slate-200">
+                      <span className="truncate">
+                        <span className="text-slate-500">[{tr.timestamp}]</span>{' '}
+                        <strong className="text-[#00F0FF]">{tr.action}</strong> {tr.asset}
+                      </span>
+                      <span className="mt-0.5 flex items-center gap-1 text-[9px] text-slate-500">
+                        {tr.signature ? (
+                          <a
+                            href={solscanTx(tr.signature, tr.cluster ?? 'devnet')}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-0.5 rounded bg-[#14F195]/10 px-1 font-bold text-[#14F195] underline decoration-dotted"
+                          >
+                            {shortSignature(tr.signature)}
+                          </a>
+                        ) : (
+                          <span className="rounded bg-amber-400/10 px-1 text-amber-300/90">paper</span>
+                        )}
+                        <span className="truncate">{tr.fillLabel}</span>
+                      </span>
                     </div>
                     <div className="shrink-0 font-bold text-white">
                       ${tr.amountUsd.toFixed(0)}

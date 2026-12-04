@@ -23,4 +23,7 @@ export interface TradeRecordEntry {
   amountUsd: number;
   fillLabel: string;
   pnlUsd?: number;
+  /** Present only for trades that actually landed on-chain. */
+  signature?: string;
+  cluster?: 'devnet' | 'mainnet-beta';
 }

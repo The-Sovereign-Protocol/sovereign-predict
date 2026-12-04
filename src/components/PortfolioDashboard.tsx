@@ -21,6 +21,7 @@ import { AttentionPosition, KeeperLogEntry, computePositionPnl } from '@/lib/exi
 import { BinaryPosition, TradeRecordEntry } from '@/lib/portfolioTypes';
 import type { PmAmmLedgerEntry } from '@/lib/pmAmmStore';
 import { solscanTxUrl } from '@pm-amm/sdk';
+import { shortSignature, solscanTx } from '@/lib/explorer';
 
 interface PortfolioDashboardProps {
   balanceUsd: number;
@@ -473,21 +474,42 @@ export function PortfolioDashboard({
               {tradeRecord.slice(0, 20).map((tr) => (
                 <div
                   key={tr.id}
-                  className="flex items-center justify-between gap-2 rounded-lg border border-white/5 bg-black/25 px-2.5 py-1.5 font-mono text-[10px] tabular-nums"
+                  className="rounded-lg border border-white/5 bg-black/25 px-2.5 py-1.5 font-mono text-[10px] tabular-nums"
                 >
-                  <span className="min-w-0 truncate text-slate-300">
-                    <span className="text-slate-500">[{tr.timestamp}]</span>{' '}
-                    <strong className="text-[#00F0FF]">{tr.action}</strong> {tr.asset}
-                    <span className="hidden text-slate-500 sm:inline"> · {tr.fillLabel}</span>
-                  </span>
-                  <span className="shrink-0 font-bold text-white">
-                    ${tr.amountUsd.toFixed(0)}
-                    {tr.pnlUsd !== undefined && (
-                      <span className={`ml-1 ${tr.pnlUsd >= 0 ? 'text-[#14F195]' : 'text-rose-300'}`}>
-                        ({tr.pnlUsd >= 0 ? '+' : '−'}${Math.abs(tr.pnlUsd).toFixed(2)})
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="min-w-0 truncate text-slate-300">
+                      <span className="text-slate-500">[{tr.timestamp}]</span>{' '}
+                      <strong className="text-[#00F0FF]">{tr.action}</strong> {tr.asset}
+                    </span>
+                    <span className="shrink-0 font-bold text-white">
+                      ${tr.amountUsd.toFixed(0)}
+                      {tr.pnlUsd !== undefined && (
+                        <span className={`ml-1 ${tr.pnlUsd >= 0 ? 'text-[#14F195]' : 'text-rose-300'}`}>
+                          ({tr.pnlUsd >= 0 ? '+' : '−'}${Math.abs(tr.pnlUsd).toFixed(2)})
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[9px]">
+                    <span className="rounded bg-white/5 px-1 py-0.5 text-slate-400">{tr.engine}</span>
+                    {tr.signature ? (
+                      <a
+                        href={solscanTx(tr.signature, tr.cluster ?? 'devnet')}
+                        target="_blank"
+                        rel="noreferrer"
+                        title={`Solscan proof · ${tr.signature}`}
+                        className="inline-flex items-center gap-1 rounded bg-[#14F195]/10 px-1 py-0.5 font-bold text-[#14F195] underline decoration-dotted"
+                      >
+                        <ExternalLink className="h-2.5 w-2.5" />
+                        {shortSignature(tr.signature)}
+                      </a>
+                    ) : (
+                      <span className="rounded bg-amber-400/10 px-1 py-0.5 text-amber-300/90">
+                        paper · not on-chain
                       </span>
                     )}
-                  </span>
+                    <span className="truncate text-slate-500">{tr.fillLabel}</span>
+                  </div>
                 </div>
               ))}
             </div>

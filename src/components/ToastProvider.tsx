@@ -10,25 +10,38 @@ import {
   useState,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertTriangle, CheckCircle2, Info, Loader2, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ExternalLink, Info, Loader2, X } from 'lucide-react';
 
 export type ToastKind = 'pending' | 'success' | 'error' | 'info';
+
+export interface ToastLink {
+  href: string;
+  label: string;
+}
 
 interface ToastItem {
   id: string;
   kind: ToastKind;
   title: string;
   detail?: string;
+  /** Proof link — e.g. the Solscan page for a confirmed signature. */
+  link?: ToastLink;
 }
 
 interface ToastApi {
   /** Start a spinner toast and keep it until `settle` is called. */
   pending: (title: string, detail?: string) => string;
   /** Replace a pending toast with a final state. */
-  settle: (id: string, kind: Exclude<ToastKind, 'pending'>, title: string, detail?: string) => void;
-  success: (title: string, detail?: string) => string;
+  settle: (
+    id: string,
+    kind: Exclude<ToastKind, 'pending'>,
+    title: string,
+    detail?: string,
+    link?: ToastLink
+  ) => void;
+  success: (title: string, detail?: string, link?: ToastLink) => string;
   error: (title: string, detail?: string) => string;
-  info: (title: string, detail?: string) => string;
+  info: (title: string, detail?: string, link?: ToastLink) => string;
   dismiss: (id: string) => void;
 }
 
@@ -92,17 +105,17 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   const api = useMemo<ToastApi>(
     () => ({
       pending: (title, detail) => push({ kind: 'pending', title, detail }),
-      settle: (id, kind, title, detail) => {
+      settle: (id, kind, title, detail, link) => {
         clearTimer(id);
         setToasts((prev) =>
-          prev.map((t) => (t.id === id ? { ...t, kind, title, detail } : t))
+          prev.map((t) => (t.id === id ? { ...t, kind, title, detail, link } : t))
         );
         const timer = setTimeout(() => dismiss(id), AUTO_DISMISS[kind]);
         timers.current.set(id, timer);
       },
-      success: (title, detail) => push({ kind: 'success', title, detail }),
+      success: (title, detail, link) => push({ kind: 'success', title, detail, link }),
       error: (title, detail) => push({ kind: 'error', title, detail }),
-      info: (title, detail) => push({ kind: 'info', title, detail }),
+      info: (title, detail, link) => push({ kind: 'info', title, detail, link }),
       dismiss,
     }),
     [push, clearTimer, dismiss]
@@ -143,9 +156,19 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
             <span className="min-w-0 flex-1">
               <span className="block text-[12px] font-bold leading-snug">{toast.title}</span>
               {toast.detail && (
-                <span className="mt-0.5 block text-[10.5px] leading-snug opacity-80">
+                <span className="mt-0.5 block break-all text-[10.5px] leading-snug opacity-80">
                   {toast.detail}
                 </span>
+              )}
+              {toast.link && (
+                <a
+                  href={toast.link.href}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="mt-1 inline-flex items-center gap-1 rounded-md border border-current/30 bg-white/10 px-1.5 py-0.5 text-[10px] font-bold underline decoration-dotted"
+                >
+                  {toast.link.label} <ExternalLink className="h-2.5 w-2.5" />
+                </a>
               )}
             </span>
             <button
