@@ -235,6 +235,15 @@ Reported after testing **https://sovereign-predict-iota.vercel.app** on iOS Safa
 | **D26** | Sub-tab pills look centred on every tab but sit left on Pump.fun | `.sp-rail` had `scroll-snap-type: x proximity` with `scroll-snap-align: start`, so the row stayed snapped mid-scroll; plus `-mx-3 px-3` shifted it 12 px left of every other element. | Snapping removed, gutters normalised, `justify-content: flex-start`. Row now aligns with the content column on every tab. |
 | **D27** | TokenPocket opens its website; Trust says "deeplink failed" | We shipped `installUrl`/deeplink for wallets with no reliable universal-link spec (Trust returns an error, TokenPocket has no public browse deeplink). | Both are now shown **only when the app injects its provider** (i.e. inside their in-app browser). No dead rows. Phantom (`phantom.com/ul/browse`, documented) and Solflare stay, plus the Solana Mobile Wallet Adapter row. |
 
+
+### Round 5 — screenshot audit
+
+| # | Evidence | Cause | Fix |
+| --- | --- | --- | --- |
+| **D28** | "modal pops for a few seconds then closes, every time" when switching away from the Hackathon Wallet | The sheet auto-closes on `connected`, and you were **already** connected — so every open dismissed itself after 250 ms | Auto-close now only fires when the user actually tapped a wallet in that sheet (`attemptedRef`). Switching/disconnecting keeps the sheet open, with the spinner and error intact. |
+| **D29** | Radar still 2-up with the #2 card clipped on the right | That branch renders as a **horizontal rail** showing ~2 cards at once, not a grid | Rail replaced with `grid-cols-1` on phones → one full-width card per row, `lg:grid-cols-3` on desktop. |
+| **D30** | Blink test dead-ends at `503 DEPLOYMENT_PAUSED` | **Not our deployment** — that page is served by `dial.to` (Dialect's tester), whose own Vercel deployment is paused. Our action endpoint returns 200 with a live pool | Blink modal no longer depends on dial.to: it renders a **QR of the `solana-action:` URL** (scan with Phantom), a copy button, and a "view raw action JSON" link. |
+
 **Answer on the prefilled wallet:** yes — but not hard-coded in the repo (public GitHub + it would be drained instantly).
 Design: the key lives in a Vercel **sensitive env var** (`DEMO_WALLET_SECRET_KEY`); `/api/demo/wallet` hands it to the client only so the
 one-tap "Hackathon Wallet" can sign locally. Devnet only, never mainnet funds.

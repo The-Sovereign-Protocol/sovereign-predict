@@ -123,6 +123,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [paperMode, setPaperMode] = useState(false);
   const [blinkOpen, setBlinkOpen] = useState(false);
+  const [blinkQr, setBlinkQr] = useState<string | null>(null);
   const [shareNote, setShareNote] = useState<string | null>(null);
 
   const lastFetchRef = useRef<number>(0);
@@ -255,6 +256,31 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       null
     );
   }, [markets, visibleMarkets, selectedPda]);
+
+  // dial.to (Dialect's tester) is currently returning DEPLOYMENT_PAUSED, so the
+  // Blink ships its own QR: scan it with Phantom and the action opens there.
+  useEffect(() => {
+    if (!blinkOpen || !selectedMarket) {
+      setBlinkQr(null);
+      return;
+    }
+    let cancelled = false;
+    const url = `solana-action:${SOVEREIGN_PREDICT_URL}/api/actions/pm-amm?cluster=devnet&market=${selectedMarket.decoded.publicKey}`;
+    import('qrcode')
+      .then((mod) =>
+        mod.toDataURL(url, { margin: 1, width: 240, color: { dark: '#0B0A16', light: '#FFFFFF' } })
+      )
+      .then((data) => {
+        if (!cancelled) setBlinkQr(data);
+      })
+      .catch(() => {
+        if (!cancelled) setBlinkQr(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [blinkOpen, selectedMarket]);
+
 
   const refreshSelectedPosition = useCallback(async () => {
     if (!selectedMarket || !activePubkey) {
@@ -1321,25 +1347,36 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
                   {selectedMarket.decoded.publicKey}
                 </span>
               </div>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => void copyBlink(selectedMarket.decoded.publicKey)}
-                  className="rounded-xl border border-white/15 bg-white/[0.05] py-2 font-mono text-[11px] font-bold text-white"
-                >
-                  {copiedKey === selectedMarket.decoded.publicKey ? 'Copied ✓' : 'Copy Blink link'}
-                </button>
-                <a
-                  href={`https://dial.to/?action=${encodeURIComponent(
-                    `solana-action:${SOVEREIGN_PREDICT_URL}/api/actions/pm-amm?cluster=devnet&market=${selectedMarket.decoded.publicKey}`
-                  )}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-[#14F195] to-[#00F0FF] py-2 font-mono text-[11px] font-bold text-[#070512]"
-                >
-                  Open in dial.to <ExternalLink className="h-3 w-3" />
-                </a>
+              <div className="flex items-center gap-3">
+                {blinkQr && (
+                  <img
+                    src={blinkQr}
+                    alt="Blink QR code"
+                    className="h-24 w-24 shrink-0 rounded-lg border border-white/15 bg-white p-1"
+                  />
+                )}
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void copyBlink(selectedMarket.decoded.publicKey)}
+                    className="w-full rounded-xl border border-white/15 bg-white/[0.05] py-2 font-mono text-[11px] font-bold text-white"
+                  >
+                    {copiedKey === selectedMarket.decoded.publicKey ? 'Copied ✓' : 'Copy Blink link'}
+                  </button>
+                  <p className="text-[9.5px] leading-snug text-slate-400">
+                    Scan the QR with Phantom to run this Blink on-chain. (dial.to is down — their own deployment
+                    is paused — so the preview no longer depends on it.)
+                  </p>
+                </div>
               </div>
+              <a
+                href={`${SOVEREIGN_PREDICT_URL}/api/actions/pm-amm?cluster=devnet&market=${selectedMarket.decoded.publicKey}`}
+                target="_blank"
+                rel="noreferrer"
+                className="mt-1 inline-flex items-center gap-1 font-mono text-[10px] text-[#00F0FF] underline decoration-dotted"
+              >
+                View raw action JSON <ExternalLink className="h-3 w-3" />
+              </a>
             </div>
           </div>
         </div>

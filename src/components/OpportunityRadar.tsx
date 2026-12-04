@@ -108,7 +108,7 @@ export function OpportunityRadar({
           the scanner only shows edges that survive fees and slippage.
         </div>
       ) : (
-        <div className="sp-rail no-scrollbar gap-2.5 pb-1 lg:grid lg:grid-cols-3 lg:overflow-visible">
+        <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-3">
           {opportunities.map((opp, index) => {
             const Icon = ICONS[opp.kind];
             const accent = ACCENTS[opp.accent];

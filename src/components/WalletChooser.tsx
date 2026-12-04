@@ -96,6 +96,9 @@ export function WalletChooser({ open, onClose }: WalletChooserProps) {
   const [mounted, setMounted] = useState(false);
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const connectedRef = useRef(false);
+  // True only after the user taps a wallet in THIS sheet. Without it, opening
+  // the sheet while already connected closed it again 250 ms later.
+  const attemptedRef = useRef(false);
   const connectingRef = useRef(false);
 
   useEffect(() => {
@@ -138,11 +141,12 @@ export function WalletChooser({ open, onClose }: WalletChooserProps) {
 
   // Close only once the provider actually reports a connection.
   useEffect(() => {
-    if (connected && open) {
+    if (connected && open && attemptedRef.current) {
       clearTimer();
       setBusy(null);
       setError(null);
-      const t = setTimeout(onClose, 250);
+      attemptedRef.current = false;
+      const t = setTimeout(onClose, 300);
       return () => clearTimeout(t);
     }
   }, [connected, open, onClose, clearTimer]);
@@ -152,6 +156,7 @@ export function WalletChooser({ open, onClose }: WalletChooserProps) {
       clearTimer();
       setBusy(null);
       setError(null);
+      attemptedRef.current = false;
     }
   }, [open, clearTimer]);
 
@@ -166,6 +171,7 @@ export function WalletChooser({ open, onClose }: WalletChooserProps) {
       option.id === 'hackathon' || option.id === 'mwa' || state === 'Installed' || state === 'Loadable';
 
     setError(null);
+    attemptedRef.current = true;
 
     if (canConnectInPage && option.adapterName) {
       setBusy(option.id);
