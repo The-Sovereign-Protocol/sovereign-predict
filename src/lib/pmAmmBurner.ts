@@ -4,6 +4,7 @@ import { getAssociatedTokenAddressSync } from '@solana/spl-token';
 import bs58 from 'bs58';
 import { PmAmmClient } from '@pm-amm/sdk';
 import { PM_AMM_DEVNET_MUSDC_MINT, PM_AMM_PROGRAM_ID } from './pmAmmHelpers';
+import { loadDemoKeypair } from './demoWallet';
 
 const BURNER_STORAGE_KEY = 'tsp-pmamm-devnet-burner-v1';
 
@@ -34,6 +35,48 @@ export function getOrCreateBurnerKeypair(): Keypair {
     // ignore storage limits
   }
   return kp;
+}
+
+/**
+ * The keypair that actually signs devnet trades.
+ *
+ * `getOrCreateBurnerKeypair` only knows localStorage, so a browser that never
+ * opened the chooser invented a *different* random key here — the wallet shown
+ * in Portfolio (the prefilled Hackathon wallet) was not the wallet trading.
+ * This resolves through the shared demo-wallet loader instead, which prefers
+ * `DEMO_WALLET_SECRET_KEY` from the server and persists it for the sync calls.
+ */
+export async function resolveTradingKeypair(): Promise<Keypair> {
+  const { keypair } = await resolveTradingSigner();
+  return keypair;
+}
+
+export interface TradingSigner {
+  keypair: Keypair;
+  /** `server-key` = the prefilled Hackathon wallet. `local-key`/`fresh` = a throwaway burner. */
+  source: 'server-key' | 'local-key' | 'fresh';
+}
+
+/** Same resolution as `resolveTradingKeypair`, but tells the UI where the key came from. */
+export async function resolveTradingSigner(): Promise<TradingSigner> {
+  try {
+    const { keypair, source } = await loadDemoKeypair();
+    if (typeof window !== 'undefined') {
+      try {
+        const encoded = bs58.encode(keypair.secretKey);
+        const previous = window.localStorage.getItem(BURNER_STORAGE_KEY);
+        if (previous && previous !== encoded) {
+          window.localStorage.setItem('sp-burner-legacy-v1', previous);
+        }
+        window.localStorage.setItem(BURNER_STORAGE_KEY, encoded);
+      } catch {
+        // storage blocked — the returned keypair is still correct for this call
+      }
+    }
+    return { keypair, source };
+  } catch {
+    return { keypair: getOrCreateBurnerKeypair(), source: 'local-key' };
+  }
 }
 
 export function resetBurnerKeypair(): Keypair {
@@ -93,6 +136,48 @@ export async function fetchBurnerBalances(
     sol: lamports / LAMPORTS_PER_SOL,
     mUsdc,
   };
+}
+
+/**
+ * Zero-dead-end gas top-up: if the ephemeral burner has no Devnet SOL we try a
+ * direct RPC airdrop (proxied through /api/rpc) before ever asking the judge to
+ * leave the app for an external faucet.
+ */
+export async function ensureDevnetSol(
+  connection: Connection,
+  owner: PublicKey,
+  minSol = 0.004
+): Promise<{ ok: boolean; sol: number; attempted: boolean; error?: string }> {
+  const readSol = async () =>
+    (await connection.getBalance(owner, 'confirmed').catch(() => 0)) / LAMPORTS_PER_SOL;
+
+  const before = await readSol();
+  if (before >= minSol) return { ok: true, sol: before, attempted: false };
+
+  try {
+    const signature = await connection.requestAirdrop(
+      owner,
+      Math.round(Math.max(0.02, minSol * 4) * LAMPORTS_PER_SOL)
+    );
+    await Promise.race([
+      connection.confirmTransaction(signature, 'confirmed'),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('airdrop timeout')), 7000)),
+    ]);
+    const after = await readSol();
+    return {
+      ok: after >= minSol,
+      sol: after,
+      attempted: true,
+      error: after >= minSol ? undefined : 'Airdrop confirmed but balance has not landed yet',
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      sol: before,
+      attempted: true,
+      error: err instanceof Error ? err.message : 'Devnet airdrop rejected',
+    };
+  }
 }
 
 export async function requestDevnetFaucet(walletPubkey: string): Promise<{

@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import './globals.css';
 import { SolanaWalletProvider } from '@/components/WalletProvider';
+import { ToastProvider } from '@/components/ToastProvider';
 
 const SITE_URL =
   process.env.NEXT_PUBLIC_SITE_URL ||
@@ -49,7 +50,9 @@ export default function RootLayout({
   return (
     <html lang="en" className="dark" data-sp-surface="full-clay">
       <body className="sp-hex-bg text-slate-100 antialiased selection:bg-[#00F0FF]/30 selection:text-white">
-        <SolanaWalletProvider>{children}</SolanaWalletProvider>
+        <SolanaWalletProvider>
+          <ToastProvider>{children}</ToastProvider>
+        </SolanaWalletProvider>
       </body>
     </html>
   );

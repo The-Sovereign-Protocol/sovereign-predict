@@ -1,6 +1,7 @@
 export const TREASURY_WALLET = 'FiS6qMJDStCdmYFA1cAJLyJzyktkknDNLx62sAfNgLLT';
 export const CROWDFUND_TARGET_SOL = 1000;
-export const SOVEREIGN_PREDICT_URL = 'https://sovereign-predict.vercel.app';
+export const SOVEREIGN_PREDICT_URL =
+  process.env.NEXT_PUBLIC_SITE_URL || 'https://sovereign-predict.vercel.app';
 export const SOVEREIGN_SCREENER_URL = 'https://sovereign-screener.vercel.app';
 export const SOLANA_MEMO_PROGRAM_ID = 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr';
 

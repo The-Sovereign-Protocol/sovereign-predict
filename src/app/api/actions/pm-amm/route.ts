@@ -147,11 +147,27 @@ export async function GET(req: NextRequest) {
       { headers }
     );
   } catch (err) {
+    // A Blink client should still render a card if the RPC proxy is blocked or
+    // rate-limited, instead of showing a raw 500 error.
     return NextResponse.json(
       {
-        error: err instanceof Error ? err.message : 'Unable to load pm-AMM market Blink',
+        type: 'action',
+        icon: `${SOVEREIGN_PREDICT_URL}/images/logo-square.png`,
+        title: 'Sovereign Predict · $PREDICT pm-AMM',
+        description: `Live Devnet RPC is temporarily unreachable (${err instanceof Error ? err.message : 'network error'}). Open the terminal to trade in one tap or retry in a moment.`,
+        label: 'Open Terminal',
+        disabled: true,
+        links: {
+          actions: [
+            {
+              type: 'external-link',
+              label: 'Open Sovereign Predict',
+              href: `${SOVEREIGN_PREDICT_URL}/`,
+            },
+          ],
+        },
       },
-      { status: 500, headers }
+      { status: 200, headers }
     );
   }
 }

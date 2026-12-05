@@ -10,6 +10,7 @@ import {
   ChevronDown,
   ChevronUp,
   Coins,
+  ExternalLink,
   Filter,
   Search,
   Shield,
@@ -18,6 +19,9 @@ import {
   X,
 } from 'lucide-react';
 import { getTermLabel } from '@/config/terms';
+import { useToast } from './ToastProvider';
+import { AlertDialog, type AlertSpec } from './AlertDialog';
+import { confirmSignatureOutcome, extractSignatureFromError, isGasIssue, isMusdcIssue } from '@/lib/txStatus';
 import {
   AttentionMarket,
   BinaryMarket,
@@ -30,6 +34,7 @@ import {
   AttentionPosition,
   KeeperLogEntry,
   computeBurnoutScore,
+  computeLiveRiskStrip,
   computePositionPnl,
   evaluateKeeperStep,
   getExitPreset,
@@ -72,10 +77,38 @@ import { PM_AMM_MARKET_DATA_SIZE, minOutput, quoteSwap } from '@/lib/pmAmmHelper
 import {
   BurnerBalances,
   createKeypairClient,
+  ensureDevnetSol,
   fetchBurnerBalances,
-  getOrCreateBurnerKeypair,
   requestDevnetFaucet,
+  resolveTradingKeypair,
 } from '@/lib/pmAmmBurner';
+import { BinaryGuardConfig, DEFAULT_BINARY_GUARD, evaluateBinaryGuard, BINARY_GUARD_LABEL } from '@/lib/binaryGuard';
+import {
+  assessPreTradeRisk,
+  computeBinarySafeSize,
+  computeSafePerpSize,
+} from '@/lib/riskCopilot';
+import {
+  RadarOpportunity,
+  buildArbOpportunities,
+  buildAttentionOpportunities,
+  buildLpOpportunities,
+  findLinkedBinary,
+  rankOpportunities,
+} from '@/lib/opportunityScanner';
+import {
+  PmAmmLedgerEntry,
+  appendPmAmmLedger,
+  fetchPmAmmPools,
+  loadPmAmmLedger,
+  loadPmAmmPools,
+  publishSelectedPool,
+  resolvePmAmmPool,
+  subscribePmAmmLedger,
+  subscribePmAmmPools,
+} from '@/lib/pmAmmStore';
+import { BinaryPosition, TradeRecordEntry } from '@/lib/portfolioTypes';
+import { shortSignature, solscanTx } from '@/lib/explorer';
 import { HeaderBar, HeaderTab } from './HeaderBar';
 import { TermBadge } from './TermBadge';
 import { ExitPlanPanel } from './ExitPlanPanel';
@@ -84,6 +117,12 @@ import { SmartAlertDrawer } from './SmartAlertDrawer';
 import { OgPassModal } from './OgPassModal';
 import { AlphaWebhookFeedItem, SmartMoneyPanel } from './SmartMoneyPanel';
 import { PmAmmArena } from './PmAmmArena';
+import { MobileBottomNav, MobileNavKey } from './MobileBottomNav';
+import { MobileTradeSheet } from './MobileTradeSheet';
+import { OrderTicketCard } from './OrderTicketCard';
+import { OpportunityRadar } from './OpportunityRadar';
+import { PortfolioDashboard } from './PortfolioDashboard';
+import { QuickStartGuide, QuickStartStep } from './QuickStartGuide';
 
 type LeftFeedTab = 'pump' | 'smart_money' | 'poly_arb' | 'binary' | 'pm_amm_arena' | 'perps';
 
@@ -156,30 +195,6 @@ interface PolyArbRow {
   volume24hUsd: number;
   linkedBinaryId: string;
   linkedAttentionTicker: string;
-}
-
-interface BinaryPosition {
-  id: string;
-  marketId: string;
-  question: string;
-  side: 'YES' | 'NO';
-  shares: number;
-  avgPrice: number;
-  costUsd: number;
-  openedAt: string;
-  status: 'OPEN' | 'CLOSED';
-  realizedPnlUsd?: number;
-}
-
-interface TradeRecordEntry {
-  id: string;
-  timestamp: string;
-  engine: 'Mindshare Perp' | 'Binary LMSR' | 'pm-AMM Devnet';
-  asset: string;
-  action: string;
-  amountUsd: number;
-  fillLabel: string;
-  pnlUsd?: number;
 }
 
 const POLY_ARB_ROWS: PolyArbRow[] = [
@@ -261,6 +276,7 @@ export function TradingTerminal() {
   const [leftTab, setLeftTab] = useState<LeftFeedTab>('pump');
   const [shieldedMode, setShieldedMode] = useState(true);
   const [soundEnabled, setSoundEnabled] = useState(true);
+  const toast = useToast();
   const [balanceUsd, setBalanceUsd] = useState(2500);
   const [showDepositModal, setShowDepositModal] = useState(false);
 
@@ -351,6 +367,43 @@ export function TradingTerminal() {
   const [leverage, setLeverage] = useState<number>(3);
   const [exitPlan, setExitPlan] = useState<ExitPlanConfig>(() => getExitPreset('balanced'));
   const [orderFeedback, setOrderFeedback] = useState<string | null>(null);
+  const [tradeAlert, setTradeAlert] = useState<AlertSpec | null>(null);
+  const [binaryGuard, setBinaryGuard] = useState<BinaryGuardConfig>(DEFAULT_BINARY_GUARD);
+  const [safeSizeLabel, setSafeSizeLabel] = useState<string | null>(null);
+
+  // Mobile trade sheet + bottom nav
+  const [sheetOpen, setSheetOpen] = useState(false);
+
+  /** Phones get the slide-up sheet; desktop scrolls to its sticky ticket rail. */
+  const openTicketSheet = useCallback(() => {
+    if (typeof window !== 'undefined' && window.matchMedia('(min-width: 1024px)').matches) {
+      setSheetOpen(false);
+      const rail = document.getElementById('sp-ticket-rail');
+      if (rail) {
+        // Only chase the rail when it is actually off-screen. It sits high in
+        // the desktop layout, so scrolling unconditionally yanked the page
+        // upwards on every execution click.
+        const { top } = rail.getBoundingClientRect();
+        const alreadyVisible = top >= 0 && top < window.innerHeight * 0.55;
+        if (!alreadyVisible) {
+          rail.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      }
+      return;
+    }
+    setSheetOpen(true);
+  }, []);
+
+  // Judge demo quick start
+  const [quickStartDismissed, setQuickStartDismissed] = useState(false);
+  const [quickStartCompleted, setQuickStartCompleted] = useState(0);
+  const [quickStartActive, setQuickStartActive] = useState<QuickStartStep | null>(null);
+
+  // Unified opportunity scanner
+  const [pmPools, setPmPools] = useState(() => loadPmAmmPools());
+  const [radarLoading, setRadarLoading] = useState(false);
+  const [pmAmmHint, setPmAmmHint] = useState<string | null>(null);
+  const [pmAmmLedger, setPmAmmLedger] = useState<PmAmmLedgerEntry[]>(() => loadPmAmmLedger());
 
   // Active Positions & Trading Record (Perps + Binary + Keeper Logs)
   const [positions, setPositions] = useState<AttentionPosition[]>([]);
@@ -367,10 +420,23 @@ export function TradingTerminal() {
 
   const ogUnlocked = hasOgAccess(ogStatus);
 
+  /** Persist judge-demo progress as the user completes each step. */
+  function setQuickStartMark(step: number) {
+    setQuickStartCompleted((prev) => {
+      const next = Math.max(prev, step);
+      try {
+        localStorage.setItem('tsp-quickstart-step-v1', String(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }
+
   // Load Devnet burner balances on mount
   const refreshBurner = useCallback(async () => {
     try {
-      const kp = getOrCreateBurnerKeypair();
+      const kp = await resolveTradingKeypair();
       setBurnerPubkey(kp.publicKey.toBase58());
       const conn = new Connection(`${window.location.origin}/api/rpc?cluster=devnet`, 'confirmed');
       const bals = await fetchBurnerBalances(conn, kp.publicKey);
@@ -451,6 +517,51 @@ export function TradingTerminal() {
     }
   }, [positions, binaryPositions, tradeRecord]);
 
+  // Restore judge-demo progress
+  useEffect(() => {
+    try {
+      if (localStorage.getItem('tsp-quickstart-dismissed-v1') === '1') setQuickStartDismissed(true);
+      const done = Number(localStorage.getItem('tsp-quickstart-step-v1') || '0');
+      if (Number.isFinite(done) && done > 0) setQuickStartCompleted(Math.min(3, done));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // Keep the portfolio + radar in sync with the on-chain arena
+  useEffect(() => {
+    setPmAmmLedger(loadPmAmmLedger());
+    const unsubscribeLedger = subscribePmAmmLedger(() => setPmAmmLedger(loadPmAmmLedger()));
+    const unsubscribePools = subscribePmAmmPools(() => setPmPools(loadPmAmmPools()));
+    return () => {
+      unsubscribeLedger();
+      unsubscribePools();
+    };
+  }, []);
+
+  // One lazy Devnet scan so the radar can rank +EV liquidity immediately.
+  // Any failure degrades silently into a hint instead of breaking Discovery.
+  useEffect(() => {
+    let cancelled = false;
+    setRadarLoading(true);
+    fetchPmAmmPools()
+      .then((pools) => {
+        if (cancelled) return;
+        setPmPools(pools);
+        if (pools.length === 0) {
+          setPmAmmHint(
+            'Live pm-AMM liquidity scan unavailable from this network — open the arena or use Paper mode to explore the same economics.'
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setRadarLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // PumpPortal Live WebSocket Feed Toggle
   useEffect(() => {
     if (!liveFeedEnabled) {
@@ -479,6 +590,15 @@ export function TradingTerminal() {
   useEffect(() => {
     const id = setInterval(() => {
       setTokens((prev) => stepTokenTape(prev));
+
+      // Binary odds drift with market flow, so auto take-profit / stop-loss and
+      // PnL marks move during a demo instead of freezing at the last trade.
+      setBinaryMarkets((prev) =>
+        prev.map((m, idx) => {
+          const drift = Math.sin(Date.now() / 6100 + idx * 1.7) * 0.55;
+          return { ...m, qYes: m.qYes + drift, qNo: m.qNo - drift * 0.85 };
+        })
+      );
 
       // Step Attention Market oracle scores deterministically
       setAttentionMarkets((prevMarkets) => {
@@ -654,6 +774,9 @@ export function TradingTerminal() {
       setLeftTab('perps');
       setOrderMode('attention');
     }
+    if (tab === 'pmamm') {
+      setLeftTab('pm_amm_arena');
+    }
   };
 
   // Seamless Discovery-to-Execution bridge (zero reload!)
@@ -685,7 +808,8 @@ export function TradingTerminal() {
       setSelectedAttentionId(created.id);
       return [created, ...prev];
     });
-    setOrderFeedback(`Loaded $${ev.token.symbol} (${ev.score}/100) into Order Box.`);
+    openTicketSheet();
+    setOrderFeedback(`Loaded $${ev.token.symbol} (${ev.score}/100) into the ticket.`);
   };
 
   const handleShockAttention = (marketId: string, deltaPts: number) => {
@@ -733,9 +857,11 @@ export function TradingTerminal() {
     }
   };
 
-  const handleOpenPerpOrder = () => {
-    if (amountUsd <= 0 || amountUsd > balanceUsd) {
+  const handleOpenPerpOrder = (sizeOverride?: number) => {
+    const sizeUsd = sizeOverride ?? amountUsd;
+    if (sizeUsd <= 0 || sizeUsd > balanceUsd) {
       setOrderFeedback('Invalid USDC amount or insufficient Available Balance.');
+      toast.error('Order not sent', `$${sizeUsd} is above your $${balanceUsd.toFixed(2)} balance.`);
       return;
     }
 
@@ -750,8 +876,8 @@ export function TradingTerminal() {
       ticker: activeAttentionMarket.ticker,
       topic: activeAttentionMarket.topic,
       direction: perpDirection,
-      collateralUsd: amountUsd,
-      remainingCollateralUsd: amountUsd,
+      collateralUsd: sizeUsd,
+      remainingCollateralUsd: sizeUsd,
       leverage,
       entryScore,
       peakScore: entryScore,
@@ -775,12 +901,12 @@ export function TradingTerminal() {
         engine: 'Mindshare Perp',
         asset: `$${newPos.ticker}`,
         action: `OPEN ${newPos.leverage}x ${newPos.direction}`,
-        amountUsd,
+        amountUsd: sizeUsd,
         fillLabel: `Score ${entryScore.toFixed(1)}`,
       },
       ...prev,
     ]);
-    setBalanceUsd((b) => Number((b - amountUsd).toFixed(2)));
+    setBalanceUsd((b) => Number((b - sizeUsd).toFixed(2)));
 
     // Module 3.4: Auto-trigger alert + Ember Guard if Cabal Cluster detected on held token
     if (hasCabalAlert && autoGuardOnCabal) {
@@ -814,10 +940,16 @@ export function TradingTerminal() {
       if (soundEnabled) playAlertChime('warning');
     }
 
+    setQuickStartMark(3);
+    openTicketSheet();
     setOrderFeedback(
-      `Opened ${leverage}x ${perpDirection} $${activeAttentionMarket.ticker} ($${amountUsd} USDC)${
+      `Opened ${leverage}x ${perpDirection} $${activeAttentionMarket.ticker} ($${sizeUsd} USDC)${
         shieldedMode ? ' · Ephemeral Shielded Route' : ''
       }`
+    );
+    toast.success(
+      `${perpDirection} $${activeAttentionMarket.ticker} opened`,
+      `${leverage}x · $${sizeUsd} paper · guard ${exitPlan.enabled ? 'armed' : 'off'}`
     );
   };
 
@@ -864,54 +996,9 @@ export function TradingTerminal() {
   };
 
   // Binary Execution: On-Chain Devnet $PREDICT pm-AMM OR Instant LMSR
-  const handlePlaceBinaryOrder = async () => {
-    if (amountUsd <= 0 || amountUsd > balanceUsd) {
-      setOrderFeedback('Enter a valid USDC amount within Available Balance.');
-      return;
-    }
-
-    if (binaryEngine === 'pm_amm') {
-      setPmAmmTxLoading(true);
-      setOrderFeedback('Building $PREDICT pm-AMM Devnet transaction…');
-      try {
-        const kp = getOrCreateBurnerKeypair();
-        const conn = new Connection(`${window.location.origin}/api/rpc?cluster=devnet`, 'confirmed');
-        const client = createKeypairClient(conn, kp);
-        const markets = await client.fetchAllMarkets(PM_AMM_MARKET_DATA_SIZE);
-        const activePool = markets.find((m) => !m.account.resolved) ?? markets[0];
-        if (!activePool) {
-          throw new Error(
-            'No live Devnet pm-AMM pools returned — switch to LMSR Instant or fund via + Deposit Faucet.'
-          );
-        }
-        const usdcRaw = Math.round(amountUsd * 1_000_000);
-        const direction = binarySide === 'YES' ? 'usdcToYes' : 'usdcToNo';
-        const q = quoteSwap(activePool.account, direction, usdcRaw);
-        const minOut = minOutput(q, 200);
-        const sig = await client.send.swap(
-          activePool.publicKey,
-          direction,
-          usdcRaw,
-          minOut
-        );
-        setOrderFeedback(`pm-AMM Devnet swap confirmed: ${String(sig).slice(0, 12)}…`);
-        await refreshBurner();
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Devnet RPC unavailable';
-        setOrderFeedback(
-          msg.includes('<html')
-            ? 'Devnet RPC blocked in sandbox — switch engine pill to LMSR Instant for immediate local execution.'
-            : msg
-        );
-      } finally {
-        setPmAmmTxLoading(false);
-      }
-      return;
-    }
-
-    // Instant LMSR Binary Execution
+  const executeLmsrBinaryOrder = (sizeUsd: number) => {
     const m = activeBinaryMarket;
-    const sol = solveSharesForBudget(m.qYes, m.qNo, m.b, binarySide, amountUsd);
+    const sol = solveSharesForBudget(m.qYes, m.qNo, m.b, binarySide, sizeUsd);
     setBinaryMarkets((prev) =>
       prev.map((item) =>
         item.id === m.id
@@ -919,7 +1006,7 @@ export function TradingTerminal() {
               ...item,
               qYes: sol.nextQYes,
               qNo: sol.nextQNo,
-              volumeUsd: item.volumeUsd + amountUsd,
+              volumeUsd: item.volumeUsd + sizeUsd,
               traders: item.traders + 1,
             }
           : item
@@ -934,7 +1021,7 @@ export function TradingTerminal() {
         side: binarySide,
         shares: sol.shares,
         avgPrice: sol.avgPrice,
-        costUsd: amountUsd,
+        costUsd: sizeUsd,
         openedAt: nowTs,
         status: 'OPEN',
       },
@@ -947,18 +1034,236 @@ export function TradingTerminal() {
         engine: 'Binary LMSR',
         asset: m.question.slice(0, 34) + '…',
         action: `BUY ${binarySide}`,
-        amountUsd,
+        amountUsd: sizeUsd,
         fillLabel: `${sol.shares.toFixed(1)} sh @ ${(sol.avgPrice * 100).toFixed(1)}¢`,
       },
       ...prev,
     ]);
-    setBalanceUsd((b) => Number((b - amountUsd).toFixed(2)));
+    setBalanceUsd((b) => Number((b - sizeUsd).toFixed(2)));
+    setQuickStartMark(3);
     setOrderFeedback(
-      `Bought ${sol.shares.toFixed(1)} ${binarySide} shares @ ${(sol.avgPrice * 100).toFixed(1)}¢ ($${amountUsd} USDC)`
+      `Bought ${sol.shares.toFixed(1)} ${binarySide} shares @ ${(sol.avgPrice * 100).toFixed(1)}¢ ($${sizeUsd} USDC)${
+        binaryGuard.enabled
+          ? ` · Auto-protect ${binaryGuard.takeProfitCents}¢ TP / ${binaryGuard.stopLossCents}¢ SL`
+          : ''
+      }`
+    );
+    toast.success(
+      `${binarySide} filled`,
+      `${sol.shares.toFixed(1)} shares @ ${(sol.avgPrice * 100).toFixed(1)}¢ · $${sizeUsd} paper`
     );
   };
 
-  const handleCloseBinaryPosition = (bposId: string) => {
+  const handlePlaceBinaryOrder = async (sizeOverride?: number) => {
+    const sizeUsd = sizeOverride ?? amountUsd;
+    if (sizeUsd <= 0 || sizeUsd > balanceUsd) {
+      setOrderFeedback('Enter a valid USDC amount within Available Balance.');
+      toast.error('Order not sent', `$${sizeUsd} is above your $${balanceUsd.toFixed(2)} balance.`);
+      return;
+    }
+
+    if (binaryEngine === 'pm_amm') {
+      setPmAmmTxLoading(true);
+      setOrderFeedback('Building $PREDICT pm-AMM Devnet transaction…');
+      const pendingId = toast.pending(
+        'Signing Devnet swap…',
+        `${binarySide} · $${sizeUsd} · pm-AMM on-chain`
+      );
+      try {
+        const kp = await resolveTradingKeypair();
+        const conn = new Connection(`${window.location.origin}/api/rpc?cluster=devnet`, 'confirmed');
+        const walletShort = `${kp.publicKey.toBase58().slice(0, 4)}…${kp.publicKey.toBase58().slice(-4)}`;
+
+        // Preflight: an on-chain swap needs BOTH gas (SOL) and the pool token
+        // (mUSDC). Without this check the failure surfaced as a generic RPC
+        // error and looked like the wallet was never used at all.
+        const preflight = await fetchBurnerBalances(conn, kp.publicKey).catch(() => null);
+
+        if (preflight && preflight.mUsdc <= 0) {
+          toast.settle(
+            pendingId,
+            'error',
+            `No mUSDC in ${walletShort}`,
+            'Claim devnet mUSDC from Deposit → Devnet Faucet, then retry. Filled on LMSR Instant instead (paper, not on-chain).'
+          );
+          setTradeAlert({
+            kind: 'error',
+            title: 'No mUSDC in this wallet',
+            message: `The on-chain trade needs mUSDC in ${walletShort} to swap against the pool. It was filled on LMSR Instant instead — paper, not on-chain.`,
+            detail: 'Claim 1,000 mUSDC from the devnet faucet, then execute again for a real signature.',
+            actions: [{ label: 'Claim mUSDC now', onClick: () => void handleFaucetClaim(), tone: 'primary' }, { label: 'Close', tone: 'ghost' }],
+          });
+          executeLmsrBinaryOrder(sizeUsd);
+          setPmAmmTxLoading(false);
+          return;
+        }
+
+        // Zero-dead-end gas: top up silently before signing.
+        if ((preflight?.sol ?? burnerBalances.sol) < 0.002) {
+          const funded = await ensureDevnetSol(conn, kp.publicKey);
+          if (!funded.ok) {
+            throw new Error(
+              `No Devnet SOL for gas (${funded.error ?? 'airdrop blocked'}) — filled on LMSR Instant instead, off-chain.`
+            );
+          }
+          await refreshBurner();
+        }
+
+        const client = createKeypairClient(conn, kp);
+        // Bind to the pool the user selected in the arena (never blindly markets[0]).
+        const selectedPool = resolvePmAmmPool();
+
+        // Only reach for the full getProgramAccounts scan when we truly have no
+        // pool picked — on a devnet with thousands of pools that scan alone can
+        // cost 10+ seconds, which is not what "Solana speed" should look like.
+        let activePool: { publicKey: import('@solana/web3.js').PublicKey; account: import('@pm-amm/sdk').MarketAccount } | undefined;
+        if (selectedPool) {
+          const fetched = await client.fetchMarket(new (await import('@solana/web3.js')).PublicKey(selectedPool.publicKey));
+          if (fetched) activePool = { publicKey: new (await import('@solana/web3.js')).PublicKey(selectedPool.publicKey), account: fetched };
+        }
+        if (!activePool) {
+          const pools = await client.fetchAllMarkets(PM_AMM_MARKET_DATA_SIZE);
+          if (pools.length === 0) {
+            throw new Error('No live Devnet pm-AMM pools returned — switched to LMSR Instant.');
+          }
+          activePool = pools.find((m) => !m.account.resolved) ?? pools[0];
+        }
+
+        const usdcRaw = Math.round(sizeUsd * 1_000_000);
+        const direction = binarySide === 'YES' ? 'usdcToYes' : 'usdcToNo';
+        const q = quoteSwap(activePool.account, direction, usdcRaw);
+        const minOut = minOutput(q, 200);
+        const sig = await client.send.swap(activePool.publicKey, direction, usdcRaw, minOut);
+        appendPmAmmLedger({
+          kind: 'swap',
+          label: `Ticket ${binarySide} $${sizeUsd}`,
+          sig: String(sig),
+          marketName: selectedPool?.name,
+        });
+        setOrderFeedback(
+          `pm-AMM Devnet swap confirmed on ${selectedPool?.name ?? activePool.publicKey.toBase58().slice(0, 8)}: ${String(sig).slice(0, 12)}…`
+        );
+        const sigStr = String(sig);
+        // Record the on-chain fill with its signature so Portfolio can prove it.
+        setTradeRecord((prev) => [
+          {
+            id: `tr-${Date.now()}`,
+            timestamp: new Date().toLocaleTimeString([], {
+              hour: '2-digit',
+              minute: '2-digit',
+              second: '2-digit',
+            }),
+            engine: 'pm-AMM Devnet',
+            asset: (selectedPool?.name ?? 'pm-AMM pool').slice(0, 34),
+            action: `BUY ${binarySide}`,
+            amountUsd: sizeUsd,
+            fillLabel: `on-chain · ${shortSignature(sigStr)}`,
+            signature: sigStr,
+            cluster: 'devnet',
+          },
+          ...prev,
+        ]);
+        toast.settle(
+          pendingId,
+          'success',
+          'Trade confirmed on Devnet',
+          `${binarySide} · $${sizeUsd} · sig ${shortSignature(sigStr)}`,
+          { href: solscanTx(sigStr, 'devnet'), label: 'Proof on Solscan' }
+        );
+        setQuickStartMark(3);
+        await refreshBurner();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Devnet RPC unavailable';
+        const recoverable = /SOL|gas|RPC|blocked|unavailable|No live|<html/i.test(msg);
+        if (recoverable) {
+          setBinaryEngine('lmsr');
+          executeLmsrBinaryOrder(sizeUsd);
+          setOrderFeedback(`${msg} Executed the same ${binarySide} order on LMSR Instant instead.`);
+          toast.settle(
+            pendingId,
+            'info',
+            'Fell back to LMSR Instant',
+            `${msg.slice(0, 90)} — same ${binarySide} order filled off-chain.`
+          );
+        } else {
+          // A timed-out confirmation usually means the swap landed anyway.
+          const stuckSig = extractSignatureFromError(err);
+          if (stuckSig) {
+            const verifyConn = new Connection(`${window.location.origin}/api/rpc?cluster=devnet`, 'confirmed');
+            const { outcome, error } = await confirmSignatureOutcome(verifyConn, stuckSig);
+            if (outcome === 'success') {
+              setOrderFeedback(`pm-AMM swap confirmed (late): ${stuckSig.slice(0, 12)}…`);
+              setTradeRecord((prev) => [
+                {
+                  id: `tr-${Date.now()}`,
+                  timestamp: new Date().toLocaleTimeString([], {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit',
+                  }),
+                  engine: 'pm-AMM Devnet',
+                  asset: 'pm-AMM pool',
+                  action: `BUY ${binarySide}`,
+                  amountUsd: sizeUsd,
+                  fillLabel: 'on-chain (late confirm)',
+                  pnlUsd: 0,
+                  signature: stuckSig,
+                  cluster: 'devnet' as const,
+                },
+                ...prev,
+              ]);
+              toast.settle(pendingId, 'success', 'Filled on-chain', 'The client confirm timed out, but the swap is confirmed on devnet.', {
+                href: solscanTx(stuckSig),
+                label: 'Proof on Solscan',
+              });
+              return;
+            }
+            if (outcome === 'unknown') {
+              setOrderFeedback(`pm-AMM swap submitted, unconfirmed: ${stuckSig.slice(0, 12)}…`);
+              toast.settle(pendingId, 'info', 'Submitted, not yet confirmed', 'Signature saved — verify on Solscan before retrying.', {
+                href: solscanTx(stuckSig),
+                label: 'Check Solscan',
+              });
+              return;
+            }
+            void error;
+          }
+
+          setOrderFeedback(msg);
+          toast.settle(pendingId, 'error', 'Trade failed', msg.slice(0, 110));
+          const gasBlocked = isGasIssue(msg);
+          setTradeAlert({
+            kind: 'error',
+            title: gasBlocked
+              ? 'Not enough SOL to pay the devnet fee'
+              : isMusdcIssue(msg)
+                ? 'No mUSDC in this wallet'
+                : 'That trade did not go through',
+            message: gasBlocked
+              ? 'Devnet fees are paid in SOL, and the RPC airdrop is closed. Top up the wallet, or turn Paper mode on to finish instantly without gas.'
+              : 'The on-chain swap was rejected. The order fell back to a paper fill so nothing is lost.',
+            detail: msg,
+            actions: gasBlocked
+              ? [
+                  { label: 'Open SOL faucet', href: 'https://faucet.solana.com/', tone: 'primary' },
+                  { label: 'Close', tone: 'ghost' },
+                ]
+              : [{ label: 'Got it', tone: 'primary' }],
+          });
+        }
+      } finally {
+        setPmAmmTxLoading(false);
+      }
+      return;
+    }
+
+    executeLmsrBinaryOrder(sizeUsd);
+  };
+
+  const handleCloseBinaryPosition = (
+    bposId: string,
+    trigger?: 'TAKE_PROFIT' | 'STOP_LOSS'
+  ) => {
     const bp = binaryPositions.find((p) => p.id === bposId);
     if (!bp || bp.status === 'CLOSED') return;
     const mkt = binaryMarkets.find((m) => m.id === bp.marketId);
@@ -968,7 +1273,16 @@ export function TradingTerminal() {
     const pnlUsd = Number((closeValue - bp.costUsd).toFixed(2));
     setBalanceUsd((b) => Number((b + closeValue).toFixed(2)));
     setBinaryPositions((prev) =>
-      prev.map((p) => (p.id === bposId ? { ...p, status: 'CLOSED', realizedPnlUsd: pnlUsd } : p))
+      prev.map((p) =>
+        p.id === bposId
+          ? {
+              ...p,
+              status: 'CLOSED',
+              realizedPnlUsd: pnlUsd,
+              closeReason: trigger ? BINARY_GUARD_LABEL[trigger] : 'Manual close',
+            }
+          : p
+      )
     );
     setTradeRecord((prev) => [
       {
@@ -976,13 +1290,287 @@ export function TradingTerminal() {
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
         engine: 'Binary LMSR',
         asset: bp.question.slice(0, 34) + '…',
-        action: `CLOSE ${bp.side}`,
+        action: trigger ? `${trigger === 'TAKE_PROFIT' ? 'AUTO-TP' : 'AUTO-SL'} ${bp.side}` : `CLOSE ${bp.side}`,
         amountUsd: closeValue,
         fillLabel: `${bp.shares.toFixed(1)} sh @ ${(markPrice * 100).toFixed(1)}¢`,
         pnlUsd,
       },
       ...prev,
     ]);
+    if (trigger) {
+      setKeeperLogs((prev) =>
+        [
+          {
+            id: `k-${Date.now()}-bin`,
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+            positionId: bp.id,
+            ticker: bp.question.slice(0, 18) + '…',
+            action: trigger === 'TAKE_PROFIT' ? ('HARVEST' as const) : ('EMBER_GUARD' as const),
+            score: Number((markPrice * 100).toFixed(1)),
+            pnlUsd,
+            whyFired: [
+              `Binary ${trigger === 'TAKE_PROFIT' ? 'take-profit' : 'stop-loss'} fired at ${(markPrice * 100).toFixed(1)}¢ vs ${(bp.avgPrice * 100).toFixed(1)}¢ entry`,
+              `Position closed automatically · ${BINARY_GUARD_LABEL[trigger]}`,
+            ],
+          },
+          ...prev,
+        ].slice(0, 30)
+      );
+      if (soundEnabled) playAlertChime(trigger === 'TAKE_PROFIT' ? 'alpha' : 'warning');
+    }
+  };
+
+  // Auto-protect open binaries whenever odds move (Step 4.5)
+  useEffect(() => {
+    if (!binaryGuard.enabled) return;
+    const due: Array<{ id: string; trigger: 'TAKE_PROFIT' | 'STOP_LOSS' }> = [];
+    for (const bp of binaryPositions) {
+      if (bp.status !== 'OPEN') continue;
+      const mkt = binaryMarkets.find((m) => m.id === bp.marketId);
+      if (!mkt) continue;
+      const p = lmsrPrices(mkt.qYes, mkt.qNo, mkt.b);
+      const mark = bp.side === 'YES' ? p.yes : p.no;
+      const trigger = evaluateBinaryGuard(bp.avgPrice, mark, binaryGuard);
+      if (trigger) due.push({ id: bp.id, trigger });
+    }
+    due.forEach((item) => handleCloseBinaryPosition(item.id, item.trigger));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [binaryMarkets, binaryGuard.enabled, binaryGuard.takeProfitCents, binaryGuard.stopLossCents]);
+
+  /* ------------------------------------------------------------------ *
+   * Step 2 — frictionless demo flow
+   * ------------------------------------------------------------------ */
+
+  const openTicket = () => {
+    if (headerTab === 'portfolio') {
+      setHeaderTab('perps');
+      setLeftTab('perps');
+      setOrderMode('attention');
+    }
+    openTicketSheet();
+  };
+
+  const handleMobileNav = (key: MobileNavKey) => {
+    setSheetOpen(false);
+    if (key === 'portfolio') {
+      setHeaderTab('portfolio');
+      return;
+    }
+    if (key === 'discover') {
+      setHeaderTab('screener');
+      setLeftTab('pump');
+      return;
+    }
+    if (key === 'markets') {
+      setHeaderTab('binary');
+      setLeftTab('binary');
+      setOrderMode('binary');
+      return;
+    }
+    setHeaderTab('pmamm');
+    setLeftTab('pm_amm_arena');
+  };
+
+  const dismissQuickStart = () => {
+    setQuickStartDismissed(true);
+    try {
+      localStorage.setItem('tsp-quickstart-dismissed-v1', '1');
+    } catch {
+      // ignore
+    }
+  };
+
+  /* ------------------------------------------------------------------ *
+   * Step 4 — risk copilot actions
+   * ------------------------------------------------------------------ */
+
+  const handleSafeSize = (riskPct: number) => {
+    if (orderMode === 'binary') {
+      const size = computeBinarySafeSize(balanceUsd, riskPct);
+      setAmountUsd(size);
+      setSafeSizeLabel(`$${size} · ${(riskPct * 100).toFixed(0)}% max loss`);
+      setQuickStartMark(2);
+      setOrderFeedback(
+        `All-or-nothing stake sized to $${size}: a total loss costs ${(riskPct * 100).toFixed(0)}% of available balance.`
+      );
+      return;
+    }
+    const result = computeSafePerpSize({
+      bankrollUsd: balanceUsd,
+      riskPct,
+      entryScore: activeAttentionMarket.indexScore,
+      guardPts: exitPlan.emberGuardPts,
+      leverage,
+    });
+    setAmountUsd(result.sizeUsd);
+    setSafeSizeLabel(`${(riskPct * 100).toFixed(0)}% risk ≈ $${result.riskUsd} max loss`);
+    setQuickStartMark(2);
+    setOrderFeedback(`Safe size $${result.sizeUsd} · ${result.note}`);
+  };
+
+  const handleApplyGuard = () => {
+    const guardPts = Math.max(exitPlan.emberGuardPts, 4.0);
+    setExitPlan((prev) => ({
+      ...prev,
+      enabled: true,
+      emberGuardPts: Math.max(prev.emberGuardPts, guardPts),
+      cooldownEnabled: true,
+      afterburnEnabled: true,
+      principalPullEnabled: true,
+    }));
+    setBinaryGuard((prev) => ({ ...prev, enabled: true }));
+
+    if (orderMode === 'attention') {
+      const result = computeSafePerpSize({
+        bankrollUsd: balanceUsd,
+        riskPct: 0.01,
+        entryScore: activeAttentionMarket.indexScore,
+        guardPts,
+        leverage,
+      });
+      setAmountUsd(result.sizeUsd);
+      setSafeSizeLabel(`1% risk ≈ $${result.riskUsd} max loss`);
+      setOrderFeedback(
+        `Safe Guard applied: stop at −${guardPts.toFixed(1)} pts, break-even lock and $${result.sizeUsd} size (max loss $${result.riskUsd}).`
+      );
+    } else {
+      setOrderFeedback('Auto-protect armed: take-profit and stop-loss will close this binary position for you.');
+    }
+    setQuickStartMark(2);
+  };
+
+  const handleHedgeSymbol = (symbol: string) => {
+    const match = evaluatedTokens.find((ev) => ev.token.symbol === symbol);
+    if (match) {
+      handleBetOnToken(match);
+    } else {
+      const existing = attentionMarkets.find((m) => m.ticker === symbol);
+      if (existing) {
+        setSelectedAttentionId(existing.id);
+      } else {
+        const created: AttentionMarket = {
+          id: `tok-${symbol.toLowerCase()}`,
+          topic: `$${symbol} Mindshare Index`,
+          ticker: symbol,
+          category: 'Crypto & DeFi',
+          indexScore: 52,
+          change24h: -1.5,
+          fundingRate8h: 0.012,
+          openInterestUsd: 68000,
+          sparkline: [52, 51, 53, 52, 50, 51, 52],
+          signalNote: 'Loaded from the Cabal cluster hedge flow.',
+        };
+        setAttentionMarkets((prev) => [created, ...prev]);
+        setSelectedAttentionId(created.id);
+      }
+      setLinkedTokenMint(null);
+      openTicketSheet();
+    }
+
+    setOrderMode('attention');
+    setPerpDirection('SHORT');
+    setLeverage(2);
+    setExitPlan({ ...getExitPreset('safe') });
+    setHeaderTab('perps');
+    setLeftTab('perps');
+    setQuickStartMark(1);
+    setOrderFeedback(
+      `Protective hedge armed: SHORT $${symbol} at 2x with a Safe exit plan. You profit if the Cabal pump fades.`
+    );
+  };
+
+  /* ------------------------------------------------------------------ *
+   * Step 3 — opportunity scanner actions
+   * ------------------------------------------------------------------ */
+
+  const handleLoadArbRow = (row: PolyArbRow) => {
+    const targetId = `poly-${row.id}`;
+    const p = Math.min(0.95, Math.max(0.05, row.spYesPct / 100));
+    const bVal = 240;
+    const qYesVal = Math.round(bVal * Math.log(p / (1 - p)));
+    setBinaryMarkets((prev) => {
+      if (prev.some((m) => m.id === targetId)) return prev;
+      return [
+        {
+          id: targetId,
+          question: row.question,
+          category: 'Crypto & DeFi',
+          qYes: qYesVal,
+          qNo: 0,
+          b: bVal,
+          volumeUsd: row.volume24hUsd,
+          resolutionRule: 'Synced from Polymarket Gamma CLOB odds.',
+          traders: Math.max(40, Math.round(row.volume24hUsd / 3500)),
+        },
+        ...prev,
+      ];
+    });
+    setSelectedBinaryId(targetId);
+    setOrderMode('binary');
+    setHeaderTab('binary');
+    setLeftTab('binary');
+    openTicketSheet();
+  };
+
+  const handleRadarSelect = (opp: RadarOpportunity) => {
+    const target = opp.target;
+    if (target.type === 'token') {
+      const evaluated = evaluatedTokens.find((ev) => ev.token.mint === target.mint);
+      if (evaluated) {
+        handleBetOnToken(evaluated);
+        setOrderFeedback(`Radar loaded $${evaluated.token.symbol} · ${opp.evLabel}.`);
+      }
+      return;
+    }
+    if (target.type === 'arb') {
+      const row = polyArbRows.find((r) => r.id === target.rowId);
+      if (row) {
+        handleLoadArbRow(row);
+        setOrderFeedback(`Radar loaded the arb market · ${opp.evLabel}.`);
+      }
+      return;
+    }
+    setSheetOpen(false);
+    setHeaderTab('pmamm');
+    setLeftTab('pm_amm_arena');
+    publishSelectedPool(target.poolPda);
+    setOrderFeedback(`Opening the +EV liquidity pool in the arena · ${opp.evLabel}.`);
+  };
+
+  const handleQuickStartStep = (step: QuickStartStep) => {
+    setQuickStartActive(step);
+    if (step === 1) {
+      const topTokenOpp = opportunities.find((o) => o.target.type === 'token');
+      const targetMint = topTokenOpp?.target.type === 'token' ? topTokenOpp.target.mint : null;
+      const evaluated =
+        evaluatedTokens.find((ev) => ev.token.mint === targetMint) ??
+        evaluatedTokens.find((ev) => ev.failedGateCount === 0) ??
+        evaluatedTokens[0];
+      if (evaluated) handleBetOnToken(evaluated);
+      setQuickStartMark(1);
+    } else if (step === 2) {
+      setExitPlan({ ...getExitPreset('safe') });
+      openTicketSheet();
+      setQuickStartMark(2);
+      setOrderFeedback(
+        'Risk preview armed: stop-loss, break-even lock and a max-loss vs target bar are now live in the ticket.'
+      );
+    } else {
+      const plan = getExitPreset('safe');
+      setExitPlan(plan);
+      setPerpDirection('LONG');
+      const result = computeSafePerpSize({
+        bankrollUsd: balanceUsd,
+        riskPct: 0.01,
+        entryScore: activeAttentionMarket.indexScore,
+        guardPts: plan.emberGuardPts,
+        leverage,
+      });
+      setAmountUsd(result.sizeUsd);
+      setQuickStartMark(3);
+      handleOpenPerpOrder(result.sizeUsd);
+    }
+    window.setTimeout(() => setQuickStartActive(null), 1400);
   };
 
   const handleFaucetClaim = async () => {
@@ -990,14 +1578,22 @@ export function TradingTerminal() {
     setFaucetLoading(true);
     try {
       const data = await requestDevnetFaucet(burnerPubkey);
-      setOrderFeedback(
-        data.ok
-          ? `Devnet ${data.amount ?? 1000} mUSDC faucet credited!`
-          : data.error || 'Faucet queued — refresh balances shortly.'
-      );
+      if (data.ok) {
+        setOrderFeedback(`Devnet ${data.amount ?? 1000} mUSDC faucet credited!`);
+        toast.success(
+          `${data.amount ?? 1000} mUSDC received`,
+          `Credited to ${burnerPubkey.slice(0, 4)}…${burnerPubkey.slice(-4)} on devnet.`
+        );
+      } else {
+        const reason = data.error || 'Faucet refused the request.';
+        setOrderFeedback(reason);
+        toast.error('mUSDC faucet failed', reason.slice(0, 120));
+      }
       await refreshBurner();
-    } catch {
-      setOrderFeedback('Faucet request failed (sandbox offline).');
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : 'Faucet unreachable.';
+      setOrderFeedback(`Faucet request failed: ${reason}`);
+      toast.error('mUSDC faucet unreachable', reason.slice(0, 120));
     } finally {
       setFaucetLoading(false);
     }
@@ -1025,6 +1621,199 @@ export function TradingTerminal() {
     binarySide,
     amountUsd
   );
+
+  /* ---- Step 3: unified opportunity scanner ---- */
+  const opportunities = useMemo<RadarOpportunity[]>(() => {
+    const cabalBySymbol: Record<string, number> = {};
+    clusters.forEach((cluster) => {
+      cabalBySymbol[cluster.symbol] = Math.max(
+        cabalBySymbol[cluster.symbol] ?? 0,
+        cluster.cabalScore
+      );
+    });
+    return rankOpportunities(
+      [
+        ...buildAttentionOpportunities(evaluatedTokens, cabalBySymbol),
+        ...buildArbOpportunities(polyArbRows),
+        ...buildLpOpportunities(pmPools),
+      ],
+      3
+    );
+  }, [evaluatedTokens, clusters, polyArbRows, pmPools]);
+
+  /* ---- Step 4: risk copilot + payoff ---- */
+  const selectedCabalScore = useMemo(() => {
+    const cluster = clusters.find((c) => c.symbol === activeAttentionMarket.ticker);
+    return cluster?.cabalScore ?? 0;
+  }, [clusters, activeAttentionMarket.ticker]);
+
+  const riskStrip = computeLiveRiskStrip({
+    entryScore: activeAttentionMarket.indexScore,
+    direction: perpDirection,
+    collateralUsd: amountUsd,
+    leverage,
+    fundingRate8h: activeAttentionMarket.fundingRate8h,
+    plan: exitPlan,
+  });
+
+  const risk = assessPreTradeRisk({
+    failedGates: selectedLinkedToken?.failedGateCount ?? 0,
+    cabalScore: selectedCabalScore,
+    leverage,
+    guardPts: exitPlan.emberGuardPts,
+    burnoutDistancePts: Math.abs(activeAttentionMarket.indexScore - riskStrip.burnoutScore),
+    shielded: shieldedMode,
+    engine: orderMode === 'attention' ? 'perp' : binaryEngine === 'pm_amm' ? 'pm-amm' : 'binary',
+  });
+
+  const payoff =
+    orderMode === 'attention'
+      ? {
+          maxLossUsd: riskStrip.riskUsd,
+          maxProfitUsd: riskStrip.maxUpsideUsd,
+          note: `Stop at −${exitPlan.emberGuardPts.toFixed(1)} pts · target +${riskStrip.harvest.effectivePts.toFixed(1)} pts`,
+        }
+      : {
+          maxLossUsd: amountUsd,
+          maxProfitUsd: Math.max(0, binaryQuote.shares * 1 - amountUsd),
+          note: binaryGuard.enabled
+            ? `Auto-exit at +${binaryGuard.takeProfitCents}¢ / −${binaryGuard.stopLossCents}¢ from ${(binaryQuote.avgPrice * 100).toFixed(1)}¢`
+            : 'No auto-exit armed — this position runs to settlement.',
+        };
+
+  /* ---- Cross-market link & pm-AMM binding ---- */
+  const linkedBinary = useMemo(
+    () => findLinkedBinary(activeAttentionMarket.ticker, attentionMarkets, binaryMarkets),
+    [activeAttentionMarket.ticker, attentionMarkets, binaryMarkets]
+  );
+
+  const linkedPoly = useMemo(() => {
+    if (!linkedBinary) return null;
+    return (
+      polyArbRows.find(
+        (row) =>
+          row.linkedAttentionTicker === activeAttentionMarket.ticker ||
+          row.linkedBinaryId === linkedBinary.binary.id
+      ) ?? null
+    );
+  }, [polyArbRows, activeAttentionMarket.ticker, linkedBinary]);
+
+  const linkedInfo = linkedBinary
+    ? {
+        question: linkedBinary.binary.question,
+        binaryYesPct:
+          lmsrPrices(linkedBinary.binary.qYes, linkedBinary.binary.qNo, linkedBinary.binary.b).yes *
+          100,
+        polyYesPct: linkedPoly?.polyYesPct ?? null,
+        spreadPct: linkedPoly?.spreadPct ?? null,
+      }
+    : null;
+
+  const pmPool = useMemo(() => {
+    const selected = resolvePmAmmPool();
+    if (selected) return selected;
+    return pmPools.find((pool) => !pool.resolved && !pool.isExpired) ?? pmPools[0] ?? null;
+  }, [pmPools]);
+
+  const handleTradeLinked = () => {
+    if (!linkedBinary) return;
+    setSelectedBinaryId(linkedBinary.binary.id);
+    setOrderMode('binary');
+    openTicketSheet();
+    setOrderFeedback(`Switched to the binary contract for $${activeAttentionMarket.ticker}.`);
+  };
+
+  /* ---- Mobile pill metrics ---- */
+  const openPositionsCount =
+    positions.filter((p) => p.status === 'OPEN').length +
+    binaryPositions.filter((b) => b.status === 'OPEN').length;
+
+  const navUnrealizedUsd = useMemo(() => {
+    const perpsPnl = positions
+      .filter((p) => p.status === 'OPEN')
+      .reduce((sum, pos) => {
+        const market = attentionMarkets.find((m) => m.ticker === pos.ticker);
+        return (
+          sum +
+          computePositionPnl(
+            pos.entryScore,
+            market ? market.indexScore : pos.entryScore,
+            pos.direction,
+            pos.remainingCollateralUsd,
+            pos.leverage
+          )
+        );
+      }, 0);
+    const binaryPnl = binaryPositions
+      .filter((b) => b.status === 'OPEN')
+      .reduce((sum, bp) => {
+        const market = binaryMarkets.find((m) => m.id === bp.marketId);
+        if (!market) return sum;
+        const prices = lmsrPrices(market.qYes, market.qNo, market.b);
+        const mark = bp.side === 'YES' ? prices.yes : prices.no;
+        return sum + (bp.shares * mark - bp.costUsd);
+      }, 0);
+    return perpsPnl + binaryPnl;
+  }, [positions, binaryPositions, attentionMarkets, binaryMarkets]);
+
+  const mobileNavActive: MobileNavKey =
+    headerTab === 'portfolio'
+      ? 'portfolio'
+      : leftTab === 'pm_amm_arena'
+        ? 'pmamm'
+        : headerTab === 'binary'
+          ? 'markets'
+          : 'discover';
+
+  const ticketProps = {
+    theme,
+    ogUnlocked,
+    onOpenOgModal: () => setShowOgModal(true),
+    balanceUsd,
+    amountUsd,
+    onAmountChange: (value: number) => {
+      setAmountUsd(value);
+      setSafeSizeLabel(null);
+    },
+    orderMode,
+    onChangeOrderMode: setOrderMode,
+    attentionMarket: activeAttentionMarket,
+    binaryMarket: activeBinaryMarket,
+    binaryPrices,
+    binaryQuote,
+    perpDirection,
+    onDirectionChange: setPerpDirection,
+    leverage,
+    onLeverageChange: setLeverage,
+    exitPlan,
+    onExitPlanChange: setExitPlan,
+    binarySide,
+    onBinarySideChange: setBinarySide,
+    binaryEngine,
+    onBinaryEngineChange: setBinaryEngine,
+    pmPoolLabel: pmPool ? pmPool.name : null,
+    pmPoolRemainingSecs: pmPool ? pmPool.remainingSecs : null,
+    binaryGuard,
+    onBinaryGuardChange: setBinaryGuard,
+    depth: activeDepthSnapshot,
+    shieldedMode,
+    pmAmmTxLoading,
+    orderFeedback,
+    risk,
+    payoff,
+    safeSizeLabel,
+    onSafeSize: handleSafeSize,
+    onApplyGuard: handleApplyGuard,
+    onHedge: () => handleHedgeSymbol(activeAttentionMarket.ticker),
+    linked: linkedInfo,
+    onTradeLinked: handleTradeLinked,
+    onOpenArena: () => {
+      setLeftTab('pm_amm_arena');
+      setHeaderTab('pmamm');
+    },
+    onExecutePerp: () => handleOpenPerpOrder(),
+    onExecuteBinary: () => void handlePlaceBinaryOrder(),
+  };
 
   return (
     <div className="min-h-screen text-slate-100">
@@ -1076,17 +1865,48 @@ export function TradingTerminal() {
         </div>
       </div>
 
-      {/* 12-Column Responsive Split-Screen Terminal */}
-      <main className="mx-auto grid max-w-[1440px] grid-cols-1 gap-5 p-4 sm:p-6 lg:grid-cols-12">
+      {headerTab === 'portfolio' ? (
+        /* Dedicated full-width portfolio command deck — no stacking over the screener */
+        <main className="mx-auto max-w-[1440px] px-3 pb-28 pt-4 sm:px-6 sm:pt-6 lg:pb-8">
+          <PortfolioDashboard
+            balanceUsd={balanceUsd}
+            shieldedMode={shieldedMode}
+            positions={positions}
+            binaryPositions={binaryPositions}
+            attentionMarkets={attentionMarkets}
+            binaryMarkets={binaryMarkets}
+            keeperLogs={keeperLogs}
+            tradeRecord={tradeRecord}
+            pmAmmLedger={pmAmmLedger}
+            autoGuardOnCabal={autoGuardOnCabal}
+            onToggleAutoGuard={setAutoGuardOnCabal}
+            onClosePosition={handleClosePositionManual}
+            onCloseBinary={handleCloseBinaryPosition}
+            onGoToEngine={(engine) => {
+              if (engine === 'pmamm') handleMobileNav('pmamm');
+              else if (engine === 'binary') handleMobileNav('markets');
+              else {
+                setHeaderTab('perps');
+                setLeftTab('perps');
+                setOrderMode('attention');
+              }
+            }}
+            onOpenTicket={openTicket}
+          />
+        </main>
+      ) : (
+      <main className="mx-auto grid max-w-[1440px] grid-cols-1 gap-4 px-3 pb-32 pt-3 sm:gap-5 sm:px-6 sm:pt-6 lg:grid-cols-12 lg:pb-8">
         {/* DISCOVERY / MARKETS PANEL */}
-        <section className="space-y-4 lg:col-span-7">
+        <section
+          className={`space-y-3 sm:space-y-4 ${leftTab === 'pm_amm_arena' ? 'lg:col-span-12' : 'lg:col-span-7'}`}
+        >
           {/* Persistent Per-Tab Hero Banner Strip — 100% aligned with each tab */}
           {(() => {
             const hero = TAB_HERO_META[leftTab];
             return (
               <div className="glass-card overflow-hidden rounded-2xl p-2.5">
                 <div className="grid items-center gap-3.5 sm:grid-cols-12">
-                  <div className="overflow-hidden rounded-xl sm:col-span-5">
+                  <div className="hidden overflow-hidden rounded-xl sm:col-span-5 sm:block">
                     <img
                       src={hero.image}
                       alt={hero.alt}
@@ -1110,16 +1930,51 @@ export function TradingTerminal() {
             );
           })()}
 
-          {/* Single-Row Sub-Tab Strip (Hybrid Glass-Clay pills, no orphan wrapping) */}
-          <div className="flex flex-wrap items-center gap-1.5">
+          {/* Judge demo quick start */}
+          {!quickStartDismissed && leftTab !== 'pm_amm_arena' && (
+            <QuickStartGuide
+              completed={quickStartCompleted}
+              activeStep={quickStartActive}
+              onRunStep={handleQuickStartStep}
+              onDismiss={dismissQuickStart}
+            />
+          )}
+
+          {/* Unified opportunity scanner */}
+          {leftTab !== 'pm_amm_arena' && (
+            <OpportunityRadar
+              opportunities={opportunities}
+              loading={radarLoading}
+              onSelect={handleRadarSelect}
+              onRescan={() => {
+                setRadarLoading(true);
+                void fetchPmAmmPools(true)
+                  .then((pools) => {
+                    setPmPools(pools);
+                    setPmAmmHint(
+                      pools.length === 0
+                        ? 'pm-AMM scan still unreachable here — the arena also has a Paper mode for the same flow.'
+                        : null
+                    );
+                  })
+                  .finally(() => setRadarLoading(false));
+              }}
+              pmAmmHint={pmAmmHint}
+            />
+          )}
+
+          {/* Single-Row Sub-Tab Strip (swipe rail on phones, wraps on desktop) */}
+          <div className="sp-rail no-scrollbar w-full items-center justify-start gap-1.5 pb-0.5 lg:flex-wrap lg:overflow-visible">
             {(
               [
-                { id: 'pump', label: 'Pump.fun Attention' },
-                { id: 'smart_money', label: 'Smart-Money Radar' },
-                { id: 'binary', label: 'Binary Markets' },
-                { id: 'pm_amm_arena', label: '$PREDICT pm-AMM' },
-                { id: 'poly_arb', label: 'Polymarket Arb' },
-                { id: 'perps', label: 'Attention Perps' },
+                // pm-AMM sits last: it is the only tab that swaps to a
+                // full-width layout, so it should not break the row rhythm.
+                { id: 'pump', label: 'Pump.fun', icon: '🔥' },
+                { id: 'smart_money', label: 'Smart Money', icon: '📡' },
+                { id: 'binary', label: 'Binary', icon: '🎯' },
+                { id: 'poly_arb', label: 'Poly Arb', icon: '🔀' },
+                { id: 'perps', label: 'Perps', icon: '📈' },
+                { id: 'pm_amm_arena', label: 'pm-AMM', icon: '💠' },
               ] as const
             ).map((tab) => (
               <button
@@ -1127,7 +1982,9 @@ export function TradingTerminal() {
                 type="button"
                 onClick={() => {
                   setLeftTab(tab.id);
-                  if (tab.id === 'binary' || tab.id === 'pm_amm_arena') {
+                  if (tab.id === 'pm_amm_arena') {
+                    setHeaderTab('pmamm');
+                  } else if (tab.id === 'binary') {
                     setHeaderTab('binary');
                     setOrderMode('binary');
                   } else if (tab.id === 'perps') {
@@ -1137,141 +1994,21 @@ export function TradingTerminal() {
                     setHeaderTab('screener');
                   }
                 }}
-                className={`clay-pill rounded-full px-3 py-1.5 text-xs font-semibold transition active:scale-95 ${
-                  leftTab === tab.id && headerTab !== 'portfolio'
+                className={`clay-pill shrink-0 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-semibold transition active:scale-95 ${
+                  leftTab === tab.id
                     ? tab.id === 'pm_amm_arena'
                       ? 'border-[#B829EA]/70 text-[#e5a8ff]'
                       : 'border-[#00F0FF]/70 text-[#00F0FF]'
                     : 'text-slate-300 hover:text-white'
                 }`}
               >
+                <span aria-hidden="true" className="mr-1 opacity-90">
+                  {tab.icon}
+                </span>
                 {tab.label}
               </button>
             ))}
           </div>
-
-          {/* PORTFOLIO & ORACLE KEEPER LOG VIEW */}
-          {headerTab === 'portfolio' && (
-            <div className="glass-card space-y-3 rounded-2xl p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="font-mono text-xs font-bold uppercase tracking-wider text-white">
-                  Active Positions &amp; Oracle Keeper Log
-                </h2>
-                <label className="flex items-center gap-1.5 font-mono text-[11px] text-slate-300">
-                  <input
-                    type="checkbox"
-                    checked={autoGuardOnCabal}
-                    onChange={(e) => setAutoGuardOnCabal(e.target.checked)}
-                    className="accent-emerald-400"
-                  />
-                  Auto-arm <TermBadge termKey="ember_guard" theme={theme} showIcon={false} /> on{' '}
-                  <TermBadge termKey="cabal_cluster" theme={theme} showIcon={false} />
-                </label>
-              </div>
-
-              {positions.length === 0 ? (
-                <div className="rounded-lg border border-[#1E293B] bg-[#080B11] p-4 font-mono text-xs text-slate-400">
-                  No open positions yet. Click <strong>Bet</strong> on any row or submit an order on the right.
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  {positions.map((pos) => {
-                    const mkt = attentionMarkets.find((m) => m.ticker === pos.ticker);
-                    const liveScore = mkt ? mkt.indexScore : pos.entryScore;
-                    const openPnl =
-                      pos.status === 'OPEN'
-                        ? computePositionPnl(
-                            pos.entryScore,
-                            liveScore,
-                            pos.direction,
-                            pos.remainingCollateralUsd,
-                            pos.leverage
-                          )
-                        : pos.realizedUsd;
-
-                    return (
-                      <div
-                        key={pos.id}
-                        className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#1E293B] bg-[#080B11] p-3 font-mono text-xs tabular-nums"
-                      >
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className="font-bold text-white">${pos.ticker}</span>
-                            <span
-                              className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                                pos.direction === 'LONG'
-                                  ? 'bg-emerald-500/20 text-emerald-400'
-                                  : 'bg-rose-500/20 text-rose-400'
-                              }`}
-                            >
-                              {pos.leverage}x {pos.direction}
-                            </span>
-                            <span className="text-[10px] text-slate-400">
-                              Entry {pos.entryScore.toFixed(1)} → Now {liveScore.toFixed(1)} ·{' '}
-                              {getTermLabel('burnout', theme)} {pos.burnoutScore.toFixed(1)}
-                            </span>
-                            {pos.cooldownArmed && (
-                              <span className="rounded bg-cyan-500/20 px-1.5 py-0.5 text-[9px] text-cyan-300">
-                                {getTermLabel('cooldown', theme)} Armed
-                              </span>
-                            )}
-                          </div>
-                          <div className="mt-1 text-[10px] text-slate-400">
-                            Collateral: ${pos.remainingCollateralUsd.toFixed(0)} · Opened {pos.openedAt}
-                            {pos.closeReason ? ` · Closed: ${pos.closeReason}` : ''}
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-3">
-                          <div
-                            className={`text-right font-bold ${
-                              openPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                            }`}
-                          >
-                            {openPnl >= 0 ? '+' : ''}${openPnl.toFixed(2)}
-                          </div>
-                          {pos.status === 'OPEN' && (
-                            <button
-                              type="button"
-                              onClick={() => handleClosePositionManual(pos.id)}
-                              className="rounded-lg border border-[#1E293B] bg-[#0F1520] px-2.5 py-1 text-[11px] font-bold text-slate-200 hover:border-rose-500/50 hover:text-rose-300"
-                            >
-                              Close
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-
-              {/* Keeper Trigger Log */}
-              {keeperLogs.length > 0 && (
-                <div className="space-y-1.5 pt-2">
-                  <div className="font-mono text-[10px] font-bold uppercase text-cyan-300">
-                    Oracle Keeper Trigger Log
-                  </div>
-                  {keeperLogs.slice(0, 6).map((log) => (
-                    <div
-                      key={log.id}
-                      className="rounded border border-[#1E293B] bg-[#080B11] px-2.5 py-1.5 font-mono text-[10px]"
-                    >
-                      <div className="flex justify-between text-white">
-                        <span>
-                          [{log.timestamp}] <strong>${log.ticker}</strong> · {log.action} @ {log.score.toFixed(2)}
-                        </span>
-                        <span className={log.pnlUsd >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
-                          {log.pnlUsd >= 0 ? '+' : ''}${log.pnlUsd.toFixed(2)}
-                        </span>
-                      </div>
-                      <div className="text-slate-400">{log.whyFired.join(' · ')}</div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
 
           {/* TAB 1: PUMP.FUN ATTENTION SCREENER (Module 5) */}
           {leftTab === 'pump' && (
@@ -1425,8 +2162,137 @@ export function TradingTerminal() {
                 </div>
               )}
 
+              {/* Mobile card view — dense pro table stays on md+ */}
+              <div className="space-y-2 lg:hidden">
+                {evaluatedTokens.map((ev) => {
+                  const isLinked = linkedTokenMint === ev.token.mint && orderMode === 'attention';
+                  const isExpanded = expandedMint === ev.token.mint;
+                  return (
+                    <div
+                      key={`m-${ev.token.mint}`}
+                      className={`rounded-xl border p-2.5 ${
+                        isLinked
+                          ? 'border-[#14F195]/45 bg-[#14F195]/[0.07]'
+                          : 'border-white/10 bg-black/25'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedMint(isExpanded ? null : ev.token.mint)
+                        }
+                        className="flex w-full items-center justify-between gap-2 text-left"
+                      >
+                        <span className="flex min-w-0 items-center gap-2">
+                          <span
+                            className={`inline-flex h-8 w-9 shrink-0 items-center justify-center rounded-lg font-mono text-[11px] font-extrabold ${
+                              ev.alphaConfluence
+                                ? 'border border-[#14F195]/65 text-[#14F195]'
+                                : ev.failedGateCount > 0
+                                  ? 'border border-rose-500/55 text-rose-300'
+                                  : 'border border-[#00F0FF]/55 text-[#00F0FF]'
+                            }`}
+                          >
+                            {ev.score}
+                          </span>
+                          <span className="min-w-0">
+                            <span className="flex items-center gap-1.5">
+                              <span className="truncate text-[13px] font-bold text-white">
+                                ${ev.token.symbol}
+                              </span>
+                              {ev.alphaConfluence && (
+                                <Sparkles className="h-3 w-3 shrink-0 text-[#14F195]" />
+                              )}
+                              {ev.failedGateCount > 0 && (
+                                <span className="shrink-0 rounded bg-rose-500/20 px-1 py-0.5 font-mono text-[8px] font-bold text-rose-300">
+                                  {ev.failedGateCount} fail
+                                </span>
+                              )}
+                            </span>
+                            <span className="block truncate text-[10px] text-slate-400">
+                              {ev.token.name} · {ev.token.bondingCurvePct.toFixed(0)}% curve
+                            </span>
+                          </span>
+                        </span>
+                        <span className="flex shrink-0 items-center gap-1.5">
+                          <MiniSparkline
+                            data={ev.token.sparkline}
+                            positive={ev.failedGateCount === 0}
+                          />
+                          {isExpanded ? (
+                            <ChevronUp className="h-3.5 w-3.5 text-slate-400" />
+                          ) : (
+                            <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+                          )}
+                        </span>
+                      </button>
+
+                      <div className="mt-2 grid grid-cols-3 gap-1.5 font-mono text-[10px] tabular-nums">
+                        <span className="rounded-lg bg-white/[0.04] px-2 py-1">
+                          <span className="block text-[8px] uppercase text-slate-500">MC</span>
+                          {formatCompactUsd(ev.token.marketCapUsd)}
+                        </span>
+                        <span className="rounded-lg bg-white/[0.04] px-2 py-1">
+                          <span className="block text-[8px] uppercase text-slate-500">B/S</span>
+                          {ev.buySellSolRatio !== null ? `${ev.buySellSolRatio.toFixed(2)}x` : '—'}
+                        </span>
+                        <span className="rounded-lg bg-white/[0.04] px-2 py-1">
+                          <span className="block text-[8px] uppercase text-slate-500">Buyers</span>
+                          {ev.token.uniqueBuyers5m}
+                        </span>
+                      </div>
+
+                      {isExpanded && (
+                        <div className="mt-2 space-y-1 rounded-lg border border-white/10 bg-black/30 p-2 font-mono text-[10px]">
+                          {ev.gates.map((g) => (
+                            <div key={g.id} className="flex justify-between gap-2">
+                              <span className="truncate text-slate-300">{g.label}</span>
+                              <span
+                                className={
+                                  g.status === 'PASS'
+                                    ? 'shrink-0 font-bold text-emerald-400'
+                                    : g.status === 'INSUFFICIENT_DATA'
+                                      ? 'shrink-0 font-bold text-amber-300'
+                                      : 'shrink-0 font-bold text-rose-400'
+                                }
+                              >
+                                {g.actual} · {g.status}
+                              </span>
+                            </div>
+                          ))}
+                          <p className="border-t border-white/10 pt-1 text-[9px] leading-snug text-slate-400">
+                            {ev.whyFired[0] ?? ev.breakdown.narrativeNote}
+                          </p>
+                        </div>
+                      )}
+
+                      <div className="mt-2 flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleBetOnToken(ev)}
+                          className="clay-bet flex-1 rounded-lg bg-gradient-to-r from-[#14F195] to-emerald-400 py-2 text-[11px] font-bold text-[#07070D] active:scale-[0.99]"
+                        >
+                          {isLinked ? 'Loaded · trade' : 'Bet on this signal'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAlertPrefill({ key: ev.token.symbol, label: `$${ev.token.symbol}` });
+                            setAlertDrawerOpen(true);
+                          }}
+                          aria-label={`Set alert for ${ev.token.symbol}`}
+                          className="clay-pill rounded-lg p-2 text-amber-300"
+                        >
+                          <Bell className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
               {/* High-Density Discovery Table */}
-              <div className="overflow-x-auto">
+              <div className="hidden overflow-x-auto lg:block">
                 <table className="w-full text-left font-mono text-[11px] tabular-nums">
                   <thead className="border-b border-[#1E293B] text-[10px] uppercase text-slate-400">
                     <tr>
@@ -1682,6 +2548,7 @@ export function TradingTerminal() {
                   setOrderFeedback(`Selected $${sym} in Attention Perps.`);
                 }
               }}
+              onHedgeSymbol={handleHedgeSymbol}
               webhookEvents={webhookEvents}
               onRefreshWebhooks={refreshWebhookEvents}
               diagnosticMode={false}
@@ -1719,30 +2586,7 @@ export function TradingTerminal() {
                 const selected =
                   (selectedBinaryId === targetId || selectedBinaryId === row.linkedBinaryId) &&
                   orderMode === 'binary';
-                const loadArbMarket = () => {
-                  const p = Math.min(0.95, Math.max(0.05, row.spYesPct / 100));
-                  const bVal = 240;
-                  const qYesVal = Math.round(bVal * Math.log(p / (1 - p)));
-                  setBinaryMarkets((prev) => {
-                    if (prev.some((m) => m.id === targetId)) return prev;
-                    return [
-                      {
-                        id: targetId,
-                        question: row.question,
-                        category: 'Crypto & DeFi',
-                        qYes: qYesVal,
-                        qNo: 0,
-                        b: bVal,
-                        volumeUsd: row.volume24hUsd,
-                        resolutionRule: 'Synced from Polymarket Gamma CLOB odds.',
-                        traders: Math.max(40, Math.round(row.volume24hUsd / 3500)),
-                      },
-                      ...prev,
-                    ];
-                  });
-                  setSelectedBinaryId(targetId);
-                  setOrderMode('binary');
-                };
+                const loadArbMarket = () => handleLoadArbRow(row);
                 return (
                   <div
                     key={row.id}
@@ -1976,263 +2820,11 @@ export function TradingTerminal() {
           )}
         </section>
 
-        {/* STICKY ORDER EXECUTION BOX */}
-        <aside className="lg:col-span-5">
+        {/* STICKY ORDER EXECUTION BOX — hidden on pm-AMM (the arena owns its own on-chain ticket) */}
+        {leftTab !== 'pm_amm_arena' && (
+        <aside id="sp-ticket-rail" className="hidden scroll-mt-24 lg:col-span-5 lg:block">
           <div className="lg:sticky lg:top-[76px] space-y-4">
-          <div className="glass-card space-y-3 rounded-2xl p-4 shadow-[0_12px_40px_rgba(0,0,0,0.55)]">
-            {/* Order Box Header */}
-            <div className="flex items-center justify-between border-b border-white/10 pb-3">
-              <div>
-                <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#00F0FF]">
-                  Place Order
-                </div>
-                <h2 className="text-sm font-bold text-white">
-                  {orderMode === 'attention'
-                    ? `$${activeAttentionMarket.ticker} · ${activeAttentionMarket.topic}`
-                    : activeBinaryMarket.question}
-                </h2>
-                {orderMode === 'attention' && (
-                  <p className="mt-1 text-[11px] text-slate-400">
-                    <strong className="text-slate-200">Mindshare (0–100):</strong> Real-time narrative attention index from X chatter, GitHub commits &amp; on-chain flow.
-                  </p>
-                )}
-              </div>
-              <div className="flex shrink-0 rounded-lg border border-white/10 bg-black/30 p-0.5 font-mono text-[10px]">
-                <button
-                  type="button"
-                  onClick={() => setOrderMode('attention')}
-                  className={`rounded-md px-2 py-1 font-bold ${
-                    orderMode === 'attention'
-                      ? 'bg-[#14F195]/20 text-[#14F195]'
-                      : 'text-slate-400'
-                  }`}
-                >
-                  Mindshare Perp
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setOrderMode('binary')}
-                  className={`rounded-md px-2 py-1 font-bold ${
-                    orderMode === 'binary' ? 'bg-[#00F0FF]/20 text-[#00F0FF]' : 'text-slate-400'
-                  }`}
-                >
-                  Binary
-                </button>
-              </div>
-            </div>
-
-            {/* Flattened Balance & Amount (Hybrid Glass-Clay without nested boxes) */}
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-400">Available Balance</span>
-                <span className="font-mono font-bold text-[#14F195] tabular-nums">
-                  ${balanceUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USDC
-                </span>
-              </div>
-
-              <div className="clay-pill flex items-center justify-between gap-2 rounded-xl px-3.5 py-2.5">
-                <span className="text-xs font-medium text-slate-300">Amount (USDC)</span>
-                <input
-                  type="number"
-                  min={1}
-                  step={5}
-                  value={amountUsd}
-                  onChange={(e) => setAmountUsd(Math.max(1, Number(e.target.value) || 0))}
-                  className="w-28 bg-transparent text-right font-mono text-base font-bold text-white outline-none tabular-nums"
-                />
-              </div>
-
-              <div className="grid grid-cols-4 gap-2 font-mono text-[11px]">
-                {[25, 100, 250, 500].map((amt) => (
-                  <button
-                    key={amt}
-                    type="button"
-                    onClick={() => setAmountUsd(amt)}
-                    className={`clay-pill rounded-xl py-1.5 font-bold tabular-nums ${
-                      amountUsd === amt
-                        ? 'border-[#00F0FF]/70 text-[#00F0FF]'
-                        : 'text-slate-300'
-                    }`}
-                  >
-                    ${amt}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {orderMode === 'attention' ? (
-              <>
-                {/* Claymorphic Direction Buttons */}
-                <div className="grid grid-cols-2 gap-2.5 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => setPerpDirection('LONG')}
-                    className={`clay-pill flex items-center justify-center gap-1.5 rounded-xl py-2.5 font-bold ${
-                      perpDirection === 'LONG'
-                        ? 'border-[#14F195]/75 text-[#14F195]'
-                        : 'text-slate-300'
-                    }`}
-                  >
-                    <ArrowUpRight className="h-4 w-4" />
-                    Long Mindshare
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPerpDirection('SHORT')}
-                    className={`clay-pill flex items-center justify-center gap-1.5 rounded-xl py-2.5 font-bold ${
-                      perpDirection === 'SHORT'
-                        ? 'border-rose-400/75 text-rose-300'
-                        : 'text-slate-300'
-                    }`}
-                  >
-                    <ArrowDownRight className="h-4 w-4" />
-                    Short Mindshare
-                  </button>
-                </div>
-
-                {/* Flattened Leverage Strip */}
-                <div className="flex items-center justify-between border-y border-white/10 py-2.5 text-xs">
-                  <span className="text-slate-300">
-                    <TermBadge termKey="mindshare_score" theme={theme} showIcon={false} />{' '}
-                    <strong className="ml-1 font-mono text-white tabular-nums">
-                      {activeAttentionMarket.indexScore.toFixed(1)}
-                    </strong>
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    {[1, 2, 3, 5].map((lev) => (
-                      <button
-                        key={lev}
-                        type="button"
-                        onClick={() => setLeverage(lev)}
-                        className={`clay-pill rounded-lg px-2.5 py-1 font-mono text-[11px] font-bold ${
-                          leverage === lev
-                            ? 'border-[#00F0FF]/75 text-[#00F0FF]'
-                            : 'text-slate-300'
-                        }`}
-                      >
-                        {lev}x
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Module 1: Exit Plan + Shock Test + Burnout Live Strip */}
-                <ExitPlanPanel
-                  theme={theme}
-                  entryScore={activeAttentionMarket.indexScore}
-                  direction={perpDirection}
-                  collateralUsd={amountUsd}
-                  leverage={leverage}
-                  fundingRate8h={activeAttentionMarket.fundingRate8h}
-                  plan={exitPlan}
-                  onChangePlan={setExitPlan}
-                  ogUnlocked={ogUnlocked}
-                  onOpenOgModal={() => setShowOgModal(true)}
-                />
-              </>
-            ) : (
-              <>
-                {/* Binary Engine Switch: On-Chain $PREDICT pm-AMM vs Instant LMSR */}
-                <div className="flex items-center justify-between rounded-lg border border-[#1E293B] bg-[#080B11] px-3 py-2 font-mono text-[10px]">
-                  <span className="text-slate-400">Settlement Engine</span>
-                  <div className="flex gap-1">
-                    <button
-                      type="button"
-                      onClick={() => setBinaryEngine('pm_amm')}
-                      className={`rounded px-2 py-0.5 font-bold ${
-                        binaryEngine === 'pm_amm'
-                          ? 'bg-emerald-500/20 text-emerald-300'
-                          : 'text-slate-400'
-                      }`}
-                    >
-                      $PREDICT pm-AMM (Devnet)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setBinaryEngine('lmsr')}
-                      className={`rounded px-2 py-0.5 font-bold ${
-                        binaryEngine === 'lmsr'
-                          ? 'bg-cyan-500/20 text-cyan-300'
-                          : 'text-slate-400'
-                      }`}
-                    >
-                      LMSR Instant
-                    </button>
-                  </div>
-                </div>
-
-                {/* Buy YES / Buy NO */}
-                <div className="grid grid-cols-2 gap-2 font-mono text-xs tabular-nums">
-                  <button
-                    type="button"
-                    onClick={() => setBinarySide('YES')}
-                    className={`rounded-lg border py-2.5 font-bold ${
-                      binarySide === 'YES'
-                        ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-300'
-                        : 'border-[#1E293B] bg-[#080B11] text-slate-400'
-                    }`}
-                  >
-                    Buy YES · {(binaryPrices.yes * 100).toFixed(1)}¢
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setBinarySide('NO')}
-                    className={`rounded-lg border py-2.5 font-bold ${
-                      binarySide === 'NO'
-                        ? 'border-rose-400/70 bg-rose-500/20 text-rose-300'
-                        : 'border-[#1E293B] bg-[#080B11] text-slate-400'
-                    }`}
-                  >
-                    Buy NO · {(binaryPrices.no * 100).toFixed(1)}¢
-                  </button>
-                </div>
-
-                <div className="flex justify-between rounded-lg border border-[#1E293B] bg-[#080B11] px-3 py-2 font-mono text-[11px] tabular-nums">
-                  <span className="text-slate-400">Est. Payout Shares</span>
-                  <span className="font-bold text-white">
-                    {binaryQuote.shares.toFixed(2)} shares @ {(binaryQuote.avgPrice * 100).toFixed(1)}¢
-                  </span>
-                </div>
-              </>
-            )}
-
-            {/* Order Book & Slippage Depth Indicator */}
-            <OrderBookDepthBar depth={activeDepthSnapshot} />
-
-            {/* Honest Shielded Mode Badge */}
-            {shieldedMode && (
-              <div className="flex items-center gap-2 rounded-xl border border-[#14F195]/35 bg-[#14F195]/10 px-3 py-2 text-[11px] text-[#14F195]">
-                <Shield className="h-3.5 w-3.5 shrink-0" />
-                <span>
-                  <strong>Sovereign Shield Active</strong> · Ephemeral Execution + Groth16 BN254
-                </span>
-              </div>
-            )}
-
-            {/* Primary CTA (Hybrid Clay-Glow Gradient) */}
-            <button
-              type="button"
-              disabled={pmAmmTxLoading}
-              onClick={orderMode === 'attention' ? handleOpenPerpOrder : handlePlaceBinaryOrder}
-              className={`clay-cta w-full rounded-xl py-3.5 text-sm font-bold disabled:opacity-50 ${
-                orderMode === 'attention' && perpDirection === 'SHORT'
-                  ? 'bg-gradient-to-r from-rose-500 to-pink-500 text-white'
-                  : 'bg-gradient-to-r from-[#00F0FF] to-[#14F195] text-[#07070D]'
-              }`}
-            >
-              {orderMode === 'attention'
-                ? `${perpDirection === 'LONG' ? 'Long' : 'Short'} Mindshare ($${amountUsd})`
-                : pmAmmTxLoading
-                  ? 'Signing Devnet Swap…'
-                  : `Execute ${binarySide} Trade ($${amountUsd})`}
-            </button>
-
-            {orderFeedback && (
-              <div className="rounded-xl border border-[#00F0FF]/30 bg-[#00F0FF]/10 px-3 py-2 font-mono text-[11px] text-cyan-200">
-                {orderFeedback}
-              </div>
-            )}
-          </div>
+          <OrderTicketCard {...ticketProps} />
 
           {/* Always-Visible Open Trades & Trading Record Card right below Place Order */}
           <div className="glass-card mt-4 rounded-2xl p-4">
@@ -2262,6 +2854,9 @@ export function TradingTerminal() {
                   }`}
                 >
                   Trade Record ({tradeRecord.length})
+                  <span className="ml-2 font-mono text-[9px] font-normal text-slate-500">
+                    paper fills · on-chain swaps are in Portfolio → On-chain trades
+                  </span>
                 </button>
               </div>
               <button
@@ -2393,9 +2988,26 @@ export function TradingTerminal() {
                     key={tr.id}
                     className="flex items-center justify-between gap-2 rounded-lg border border-white/5 bg-black/25 px-2.5 py-1.5 font-mono text-[10px] tabular-nums"
                   >
-                    <div className="min-w-0 truncate text-slate-200">
-                      <span className="text-slate-500">[{tr.timestamp}]</span>{' '}
-                      <strong className="text-[#00F0FF]">{tr.action}</strong> {tr.asset} · {tr.fillLabel}
+                    <div className="min-w-0 text-slate-200">
+                      <span className="truncate">
+                        <span className="text-slate-500">[{tr.timestamp}]</span>{' '}
+                        <strong className="text-[#00F0FF]">{tr.action}</strong> {tr.asset}
+                      </span>
+                      <span className="mt-0.5 flex items-center gap-1 text-[9px] text-slate-500">
+                        {tr.signature ? (
+                          <a
+                            href={solscanTx(tr.signature, tr.cluster ?? 'devnet')}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-0.5 rounded bg-[#14F195]/10 px-1 font-bold text-[#14F195] underline decoration-dotted"
+                          >
+                            {shortSignature(tr.signature)}
+                          </a>
+                        ) : (
+                          <span className="rounded bg-amber-400/10 px-1 text-amber-300/90">paper</span>
+                        )}
+                        <span className="truncate">{tr.fillLabel}</span>
+                      </span>
                     </div>
                     <div className="shrink-0 font-bold text-white">
                       ${tr.amountUsd.toFixed(0)}
@@ -2416,7 +3028,42 @@ export function TradingTerminal() {
           </div>
           </div>
         </aside>
+        )}
       </main>
+      )}
+
+      {/* Mobile slide-up ticket — same state, same engine, zero off-screen taps */}
+      <MobileTradeSheet
+        open={sheetOpen}
+        onClose={() => setSheetOpen(false)}
+        title={
+          orderMode === 'attention'
+            ? `$${activeAttentionMarket.ticker} · perp ticket`
+            : 'Binary ticket'
+        }
+      >
+        <OrderTicketCard {...ticketProps} />
+      </MobileTradeSheet>
+
+      {/* Thumb-zone navigation + live PnL pill */}
+      <MobileBottomNav
+        active={mobileNavActive}
+        onSelect={handleMobileNav}
+        openPositions={openPositionsCount}
+        unrealizedPnlUsd={navUnrealizedUsd}
+        onOpenTicket={openTicket}
+        ticketOpen={sheetOpen}
+      />
+
+      {/* Glossary stays reachable on phones now that the header nav is desktop-only */}
+      <footer className="mx-auto max-w-[1440px] px-3 pb-28 pt-1 text-center lg:px-6 lg:pb-6">
+        <a
+          href="/glossary"
+          className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.03] px-3 py-1.5 text-[11px] font-medium text-slate-400 transition hover:border-[#00F0FF]/40 hover:text-[#00F0FF]"
+        >
+          New to the jargon? Plain-English glossary →
+        </a>
+      </footer>
 
       {/* Deposit / Devnet Faucet Modal */}
       {showDepositModal && (
@@ -2438,7 +3085,7 @@ export function TradingTerminal() {
 
             <div className="space-y-3 font-mono text-xs">
               <div className="rounded-xl border border-[#1E293B] bg-[#0F1520] p-3">
-                <div className="text-[10px] text-slate-400">Ephemeral Devnet Burner Wallet</div>
+                <div className="text-[10px] text-slate-400">Devnet trading wallet (signs every on-chain trade)</div>
                 <div className="mt-1 break-all text-[11px] text-cyan-300">
                   {burnerPubkey || 'Initializing…'}
                 </div>
@@ -2446,6 +3093,29 @@ export function TradingTerminal() {
                   <span>SOL: {burnerBalances.sol.toFixed(4)}</span>
                   <span className="text-emerald-400">mUSDC: {burnerBalances.mUsdc.toFixed(2)}</span>
                 </div>
+                <div className="mt-2 flex flex-wrap gap-2 text-[10px]">
+                  <a
+                    href={`https://faucet.solana.com/?address=${burnerPubkey}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-2 py-1 font-bold text-cyan-300"
+                  >
+                    Get SOL <ExternalLink className="h-2.5 w-2.5" />
+                  </a>
+                  <a
+                    href={`https://solscan.io/account/${burnerPubkey}?cluster=devnet`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded-lg border border-white/15 px-2 py-1 font-bold text-slate-300"
+                  >
+                    Solscan <ExternalLink className="h-2.5 w-2.5" />
+                  </a>
+                </div>
+                <p className="mt-2 text-[10px] leading-snug text-slate-400">
+                  SOL pays the network fee. mUSDC is the pool token — it only comes from the pm-AMM
+                  faucet below (or from a wallet that already holds it). Both must be above zero
+                  before an on-chain swap can run.
+                </p>
               </div>
 
               <button
@@ -2500,6 +3170,8 @@ export function TradingTerminal() {
         status={ogStatus}
         onUpdateStatus={setOgStatus}
       />
+
+      <AlertDialog alert={tradeAlert} onClose={() => setTradeAlert(null)} />
     </div>
   );
 }

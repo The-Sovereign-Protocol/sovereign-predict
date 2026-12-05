@@ -4,6 +4,38 @@ export const dynamic = 'force-dynamic';
 
 const PM_AMM_FAUCET = 'https://pm-amm-devnet.vercel.app/api/faucet';
 
+/**
+ * Reachability probe. GET on the upstream is not the faucet contract, so a 405
+ * still counts as "reachable" — what we care about is whether Vercel can talk
+ * to it at all, which is the difference between "faucet is down" and "the
+ * browser gave up".
+ */
+export async function GET() {
+  const started = Date.now();
+  try {
+    const res = await fetch(PM_AMM_FAUCET, { method: 'GET', cache: 'no-store' });
+    const text = (await res.text()).slice(0, 300);
+    return NextResponse.json({
+      upstream: PM_AMM_FAUCET,
+      reachable: true,
+      status: res.status,
+      ok: res.ok,
+      ms: Date.now() - started,
+      body: text,
+    });
+  } catch (err) {
+    return NextResponse.json(
+      {
+        upstream: PM_AMM_FAUCET,
+        reachable: false,
+        error: err instanceof Error ? err.message : 'Faucet unreachable',
+        ms: Date.now() - started,
+      },
+      { status: 502 }
+    );
+  }
+}
+
 export async function POST(req: NextRequest) {
   let body: { wallet?: string };
   try {

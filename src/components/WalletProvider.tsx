@@ -4,6 +4,8 @@ import React, { createContext, useContext, useEffect, useMemo, useState } from '
 import { ConnectionProvider, WalletProvider } from '@solana/wallet-adapter-react';
 import { WalletModalProvider } from '@solana/wallet-adapter-react-ui';
 import { PhantomWalletAdapter, SolflareWalletAdapter } from '@solana/wallet-adapter-wallets';
+import { HackathonWalletAdapter } from '@/lib/hackathonWalletAdapter';
+import { ReownWalletAdapter } from '@/lib/reownWalletAdapter';
 import { ClusterMode, RPC_ENDPOINTS } from '@/lib/constants';
 import '@solana/wallet-adapter-react-ui/styles.css';
 
@@ -39,7 +41,19 @@ export function SolanaWalletProvider({ children }: { children: React.ReactNode }
   }, [cluster, origin]);
 
   const wallets = useMemo(
-    () => [new PhantomWalletAdapter(), new SolflareWalletAdapter()],
+    () => [
+      // Zero-install demo signer first so judges never hit a wallet wall.
+      new HackathonWalletAdapter(),
+      // WalletConnect via Reown AppKit: the only path that reaches a wallet app
+      // from plain iOS Safari without the wallet being installed/injected.
+      new ReownWalletAdapter(),
+      // Injected-provider wallets: these only ever appear in the chooser when
+      // the browser actually injects them (i.e. inside the wallet's own
+      // in-app browser). Plain Safari/Mobile Safari reaches every wallet
+      // through WalletConnect above.
+      new PhantomWalletAdapter(),
+      new SolflareWalletAdapter(),
+    ],
     []
   );
 
@@ -51,7 +65,10 @@ export function SolanaWalletProvider({ children }: { children: React.ReactNode }
   return (
     <ClusterContext.Provider value={clusterCtx}>
       <ConnectionProvider endpoint={endpoint}>
-        <WalletProvider wallets={wallets} autoConnect={false}>
+        {/* autoConnect is what actually connects a wallet after `select()`:
+            wallet-adapter only fires its connect effect when this is truthy.
+            It also reconnects the last used wallet (incl. Hackathon) on reload. */}
+        <WalletProvider wallets={wallets} autoConnect>
           <WalletModalProvider>{children}</WalletModalProvider>
         </WalletProvider>
       </ConnectionProvider>
