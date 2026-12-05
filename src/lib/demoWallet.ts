@@ -88,6 +88,9 @@ export function forgetDemoWallet() {
  *  3. a brand-new one (the app can still top it up from the Devnet faucet)
  */
 const JUDGE_TOKEN_KEY = 'sp-judge-token';
+/** Remembers whether the cached keypair came from the server, so a locked
+ * browser cannot keep signing with a Hackathon key it was given earlier. */
+const SOURCE_KEY = 'sp-demo-source-v1';
 
 /** Reads ?judge=… once, remembers it for the tab, and forwards it to the API. */
 function judgeToken(): string {
@@ -131,6 +134,11 @@ export async function unlockDemoWallet(password: string): Promise<boolean> {
       // private mode — the caller falls back to a local burner
     }
     persist(kp);
+    try {
+      window.localStorage.setItem(SOURCE_KEY, 'server');
+    } catch {
+      // ignore
+    }
     return true;
   } catch {
     return false;
@@ -149,12 +157,38 @@ export async function loadDemoKeypair(): Promise<{ keypair: Keypair; source: Dem
         const kp = decodeSecret(data.secretKey);
         if (kp) {
           persist(kp);
+          try {
+            window.localStorage.setItem(SOURCE_KEY, 'server');
+          } catch {
+            // ignore
+          }
           return { keypair: kp, source: 'server-key' };
         }
       }
     }
   } catch {
     // offline / route disabled — fall through to local key
+  }
+
+  // Reached when the server refused (locked) or was unreachable. If the cached
+  // key is the server's Hackathon key, drop it: without the passphrase it must
+  // not keep signing, and it must not be left sitting in localStorage.
+  let cachedFromServer = false;
+  try {
+    cachedFromServer = window.localStorage.getItem(SOURCE_KEY) === 'server';
+  } catch {
+    cachedFromServer = false;
+  }
+  if (cachedFromServer) {
+    forgetDemoWallet();
+    try {
+      window.localStorage.removeItem(SOURCE_KEY);
+    } catch {
+      // ignore
+    }
+    const fresh = Keypair.generate();
+    persist(fresh);
+    return { keypair: fresh, source: 'fresh' };
   }
 
   const stored = readStored();
