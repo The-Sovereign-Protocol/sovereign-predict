@@ -116,6 +116,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
   const [unlockPw, setUnlockPw] = useState('');
   const [unlockBusy, setUnlockBusy] = useState(false);
   const [unlockErr, setUnlockErr] = useState<string | null>(null);
+  const [demoLocked, setDemoLocked] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
 
   // Trade & LP state
@@ -589,7 +590,14 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
     if (mapped) {
       return `Program Error ${mapped.code} (${mapped.name}): ${mapped.msg || 'Transaction rejected'}`;
     }
+    const withLogs = err as { logs?: string[] };
+    const logs = Array.isArray(withLogs.logs) ? withLogs.logs.filter(Boolean) : [];
     const raw = err instanceof Error ? err.message : 'Transaction failed';
+    if (logs.length > 0) {
+      // Full failing-program log, so an unknown code can actually be diagnosed
+      // instead of shown as a 60-character fragment.
+      return `${raw}\n\nProgram log (last ${Math.min(logs.length, 12)} lines):\n${logs.slice(-12).join('\n')}`;
+    }
     if (/Program failed to complete/i.test(raw)) {
       return 'The pool ran out of compute for that size — the price moved between your quote and the send. Try a smaller amount or press Buy again.';
     }
@@ -968,6 +976,13 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       pushStatus({ kind: 'err', text: 'Connect wallet or activate Judge Demo Burner first.' });
       return;
     }
+    if (signerMode === 'burner' && demoLocked) {
+      setUnlockPw('');
+      setUnlockErr(null);
+      setUnlockOpen(true);
+      pushStatus({ kind: 'err', text: 'The Hackathon wallet is locked. Enter the passphrase, or switch to Phantom / Solflare to deploy from your own wallet.' });
+      return;
+    }
     const cleanName = newName.trim().slice(0, 62);
     const hours = Math.max(0.1, Number(newHours) || 24);
     const durationSecs = Math.max(360, Math.round(hours * 3600));
@@ -1196,9 +1211,10 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
   const activeDirMeta = SWAP_DIRECTIONS.find((d) => d.id === direction) ?? SWAP_DIRECTIONS[0];
 
   useEffect(() => {
-    void demoWalletLocked().then((locked) => {
-      if (locked) setUnlockOpen(true);
-    });
+    // Only *detect* the lock on load. The passphrase prompt appears when the
+    // user actually picks the Hackathon wallet — never on top of someone who
+    // just wants to trade with their own Phantom.
+    void demoWalletLocked().then(setDemoLocked);
   }, []);
 
   const handleUnlockDemoWallet = async () => {
@@ -1343,12 +1359,24 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
           <div className="flex rounded-xl border border-white/10 bg-black/40 p-1">
             <button
               type="button"
-              onClick={() => setSignerMode('burner')}
+              onClick={() => {
+                if (demoLocked) {
+                  setUnlockPw('');
+                  setUnlockErr(null);
+                  setUnlockOpen(true);
+                  return;
+                }
+                setSignerMode('burner');
+              }}
               className={`whitespace-nowrap rounded-lg px-3 py-1.5 font-mono text-xs font-semibold transition ${
                 signerMode === 'burner' ? 'bg-[#14F195]/20 text-[#14F195]' : 'text-slate-400 hover:text-white'
               }`}
             >
-              {signerSource === 'server-key' ? 'Hackathon wallet' : 'Local burner'}
+              {demoLocked
+                ? 'Hackathon wallet 🔒'
+                : signerSource === 'server-key'
+                  ? 'Hackathon wallet'
+                  : 'Local burner'}
             </button>
             <button
               type="button"
